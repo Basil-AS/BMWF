@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BMWF · Где встречаемся?</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+<header><div class="wrap bar">
+  <strong class="logo"><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#184e40"/><path d="M6 9h6l8 14h6M6 23h6l8-14h6" stroke="#d7ff8b" stroke-width="3" fill="none"/></svg> BMWF</strong>
+  <span id="source"></span><button id="theme" type="button" aria-label="Сменить тему">◐ Тема</button>
+</div></header>
+<main class="wrap">
+  <h1>Где встречаемся?</h1>
+  <p id="notice">Загружаем расписание…</p>
+  <div class="layout">
+    <form id="form">
+      <fieldset id="inputs" disabled>
+        <div class="row"><h2>Участники</h2><button type="button" id="add">+ Добавить</button></div>
+        <div id="people"></div>
+        <hr>
+        <div class="row"><h2>Когда</h2><small id="zone"></small></div>
+        <div class="switch">
+          <label><input type="radio" name="timeMode" value="depart" checked><span>Выехать с</span></label>
+          <label><input type="radio" name="timeMode" value="arrive"><span>Прибыть к</span></label>
+        </div>
+        <input type="datetime-local" id="time" aria-label="Дата и время" required>
+        <label class="inline"><input id="return" type="checkbox"> Учесть обратную поездку</label>
+        <label id="returnBox" hidden>Обратно после встречи<input type="datetime-local" id="backTime"></label>
+        <hr>
+        <label>Как выбрать место
+          <select id="metric">
+            <option value="balance">Баланс времени и разницы</option>
+            <option value="minimax">Сократить самый долгий путь</option>
+            <option value="range">Свести разницу к минимуму</option>
+          </select>
+        </label>
+        <div class="pair">
+          <label>Минут в одну сторону<input type="number" id="minutes" min="10" max="120" value="60" required></label>
+          <label>Макс. пересадок<select id="changes"><option>0</option><option>1</option><option selected>2</option><option>3</option><option>4</option></select></label>
+        </div>
+        <details id="manual">
+          <summary>Задать места вручную</summary>
+          <p>Укажите до 12 остановок вместо автоподбора. Сверните раздел, чтобы вернуться к автоматическому поиску.</p>
+          <div id="places"></div><button type="button" id="addPlace">+ Вариант</button>
+        </details>
+        <button id="submit" class="primary">Найти место встречи</button>
+      </fieldset>
+    </form>
+    <section aria-label="Сравнение маршрутов">
+      <div id="status" role="status"></div>
+      <div id="answer" hidden>
+        <article class="result">
+          <div class="eyebrow" id="rank"></div>
+          <h2 id="winner"></h2>
+          <div id="summary"></div>
+          <svg id="map" viewBox="0 0 620 224" role="img" aria-label="Схема связей остановок без масштаба"></svg>
+          <small>Схема поездок туда · условные линии от старта до встречи</small>
+          <div id="routes"></div>
+        </article>
+        <div class="row"><h2>Сравнить варианты</h2><small id="count"></small></div>
+        <div id="options"></div>
+        <p>Подбор ограничен проверенными остановками. Близкие платформы могут различаться. Уточняйте переходы и актуальность рейсов перед поездкой.</p>
+      </div>
+    </section>
+  </div>
+</main>
+<footer class="wrap">BMWF 4 · Локальный расчёт по GTFS · MOTIS 2.11.4</footer>
+</body>
+</html>

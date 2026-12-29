@@ -1,0 +1,256 @@
+'use strict';
+const $ = id => document.getElementById(id);
+const el = (tag, text, cls) => {
+  const x = document.createElement(tag);
+  if (text !== undefined) x.textContent = text;
+  if (cls) x.className = cls;
+  return x;
+};
+const types = {0:'Трамвай', 1:'Метро', 2:'Поезд', 3:'Автобус', 4:'Паром', 5:'Канатный трамвай',
+  6:'Канатная дорога', 7:'Фуникулёр', 11:'Троллейбус', 12:'Монорельс'};
+const modes = {BUS:'Автобус', TRAM:'Трамвай', SUBWAY:'Метро', RAIL:'Поезд', FERRY:'Паром',
+  REGIONAL_RAIL:'Электричка', WALK:'Пешком', TRANSFER:'Переход', TROLLEYBUS:'Троллейбус'};
+const minutes = sec => Math.ceil(sec / 60) + ' мин';
+const letter = i => 'АБВГДЕ'[i];
+const mark = i => el('span', letter(i), 'mark c' + i);
+const stops = new Map(), labels = new Map();
+let network, clock, calendar, counter = 0;
+const format = t => clock.format(t * 1000);
+const names = row => stops.get(row.place).name;
+const normalize = s => s.toLowerCase().replaceAll('ё','е').replace(/[«»"]/g,'');
+const active = () => [...$('people').children].filter(x => x.querySelector('input').checked);
+
+function invalidate() {
+  $('answer').hidden = true;
+  $('status').textContent = 'Параметры изменились. Запустите поиск ещё раз.';
+}
+function field(title, id) {
+  const label = el('label', title);
+  const input = el('input');
+  const list = el('datalist');
+  list.id = 'list-' + counter++;
+  input.setAttribute('list', list.id);
+  input.autocomplete = 'off';
+  input.placeholder = 'Название остановки';
+  input.required = true;
+  input.value = stops.get(id)?.label || '';
+  function suggest() {
+    input.setCustomValidity('');
+    const q = normalize(input.value);
+    const matches = [];
+    for (const [label, stop] of labels) {
+      if (!q || stop.search.includes(q)) {
+        const option = el('option');
+        option.value = label;
+        matches.push(option);
+        if (matches.length === 30) break;
+      }
+    }
+    list.replaceChildren(...matches);
+  }
+  input.addEventListener('focus', () => { input.select(); suggest(); });
+  input.addEventListener('input', suggest);
+  label.append(input, list);
+  return label;
+}
+function read(label) {
+  const input = label.querySelector('input');
+  const stop = labels.get(input.value);
+  if (!stop) {
+    input.setCustomValidity('Выберите остановку из списка с её кодом');
+    input.reportValidity();
+    throw Error('Уточните остановку в списке подсказок.');
+  }
+  return stop.id;
+}
+function controls() {
+  [...$('people').children].forEach((row,i) => {
+    row.querySelector('.mark').replaceWith(mark(i));
+    const on = row.querySelector('input').checked;
+    row.querySelector('input').ariaLabel = 'Участник ' + letter(i);
+    const [origin,back] = row.querySelectorAll('label');
+    origin.querySelector('input').disabled = !on;
+    back.hidden = !$('return').checked || !on;
+    back.querySelector('input').disabled = back.hidden;
+    row.lastChild.disabled = $('people').childElementCount <= 2;
+  });
+  $('add').disabled = $('people').childElementCount >= 6;
+  $('addPlace').disabled = $('places').childElementCount >= 12;
+  $('backTime').required = $('return').checked;
+  $('backTime').disabled = $('returnBox').hidden = !$('return').checked;
+  for (const input of $('places').querySelectorAll('input')) input.disabled = !$('manual').open;
+}
+function addRow(person, id) {
+  const row = el('div', undefined, 'person');
+  const fields = el('div');
+  fields.append(field(person ? 'Откуда' : 'Место встречи', id));
+  if (person) {
+    const on = el('input');
+    on.type = 'checkbox';
+    on.checked = true;
+    on.addEventListener('change', controls);
+    row.append(on, mark(0));
+    const back = field('Куда обратно · пусто для исходной', null);
+    back.querySelector('input').required = false;
+    fields.append(back);
+  }
+  const remove = el('button', '✕');
+  remove.type = 'button';
+  remove.ariaLabel = person ? 'Удалить участника' : 'Удалить место';
+  remove.onclick = () => { row.remove(); controls(); invalidate(); };
+  row.append(fields, remove);
+  $(person ? 'people' : 'places').append(row);
+  controls();
+  invalidate();
+}
+
+function diagram(row, group) {
+  const map = $('map');
+  map.replaceChildren();
+  const positions = [...group.map(p => stops.get(p.origin)),stops.get(row.place)];
+  const xs = positions.map(s => s.lon), ys = positions.map(s => s.lat);
+  const scale = (v, list) => Math.max(...list) === Math.min(...list) ? .5 :
+    (v - Math.min(...list)) / (Math.max(...list) - Math.min(...list));
+  const coords = positions.map(p => [45+530*scale(p.lon,xs), 187-150*scale(p.lat,ys)]);
+  const [x,y] = coords.pop();
+  function add(tag, attrs, text) {
+    const obj = document.createElementNS(map.namespaceURI,tag);
+    for (const [key,value] of Object.entries(attrs)) obj.setAttribute(key,value);
+    if (text) obj.textContent = text;
+    map.append(obj);
+  }
+  const used = [[x,y]];
+  coords.forEach(([a,b],i) => {
+    for (let j = 0; j < 12 && used.some(([u,v]) => Math.hypot(u-a,v-b)<45); j++) {
+      a = 40 + ((a + 11) % 540);
+      b = 32 + ((b + 17) % 160);
+    }
+    coords[i] = [a,b];
+    used.push([a,b]);
+    const tone = getComputedStyle(group[i].row.querySelector('.mark')).backgroundColor;
+    add('path',{d:'M'+a+' '+b+' H'+(a+x)/2+' V'+y+' H'+x,fill:'none',stroke:tone,'stroke-width':5,'stroke-linejoin':'round'});
+  });
+  coords.forEach(([a,b],i) => {
+    const tone = getComputedStyle(group[i].row.querySelector('.mark')).backgroundColor;
+    add('circle',{cx:a,cy:b,r:20,fill:tone});
+    add('text',{x:a,y:b+6},letter(group[i].index));
+  });
+  add('circle',{cx:x,cy:y,r:23,fill:'#184e40',stroke:'#c7f88e','stroke-width':5});
+  add('text',{x,y:y+6},'★');
+}
+
+function render(data, group, index) {
+  const row = data.results[index];
+  $('answer').hidden = false;
+  $('rank').textContent = index ? 'ВАРИАНТ ' + (index + 1) : 'ЛУЧШИЙ ИЗ ПРОВЕРЕННЫХ';
+  $('winner').textContent = names(row) + ' · ' + row.place.slice(4);
+  $('summary').replaceChildren();
+  const mean = row.costs.reduce((a,b) => a+b,0)/group.length;
+  for (const [name,n] of [['Максимум',row.maximum],['Разница',row.spread],['В среднем',mean]]) {
+    const box = el('div');
+    box.append(el('small',name),el('b',minutes(n)));
+    $('summary').append(box);
+  }
+  diagram(row,group);
+  $('routes').replaceChildren();
+  for (const [i,p] of group.entries()) {
+    const block = el('div',undefined,'trip'), lines = el('div');
+    lines.append(el('strong',stops.get(p.origin).name));
+    for (const [j,trip] of [row.out[i],row.back[i]].entries()) {
+      if (!trip) continue;
+      const prefix = j ? 'Обратно' : 'Туда';
+      lines.append(el('p',prefix + ' · ' + minutes(trip.cost) + ' · пересадок ' + trip.changes));
+      if (!trip.legs.length) lines.append(el('p','Уже на месте'));
+      const day = (j ? $('backTime') : $('time')).value.slice(5,10).split('-').reverse().join('.');
+      const stamp = t => (calendar.format(t*1000) === day ? '' : calendar.format(t*1000) + ' ') + format(t);
+      const gap = trip.cost - (trip.end - trip.start);
+      if (gap > 0) lines.append(el('p',(!j && $('form').elements.timeMode.value === 'arrive' ? 'Запас до встречи ' : 'До отправления ') + minutes(gap)));
+      for (const leg of trip.legs) lines.append(el('p',stamp(leg.start)+'–'+stamp(leg.end)+' · '+
+        (modes[leg.mode] || leg.mode)+' '+leg.line+' · '+leg.origin+' → '+leg.destination));
+    }
+    block.append(mark(p.index),lines,el('b',minutes(row.costs[i])));
+    $('routes').append(block);
+  }
+  $('count').textContent = 'Подходит ' + data.results.length + ' из ' + data.checked;
+  $('options').replaceChildren();
+  data.results.forEach((v,i) => {
+    const btn = el('button',undefined,'choice');
+    btn.setAttribute('aria-pressed',String(i===index));
+    const label = el('span',names(v)+' · '+v.place.slice(4));
+    label.append(el('small',v.costs.map((t,k)=>letter(group[k].index)+' '+minutes(t)).join('  ·  ')));
+    btn.append(el('span',String(i+1)),label,el('b','Δ '+minutes(v.spread)));
+    btn.onclick = () => { render(data,group,i); $('winner').scrollIntoView({block:'center'}); };
+    $('options').append(btn);
+  });
+}
+
+async function search(e) {
+  e?.preventDefault();
+  $('answer').hidden = true;
+  try {
+    const people = active().map(row => {
+      const [a,b] = row.querySelectorAll('label');
+      return {row, index:[...$('people').children].indexOf(row),origin:read(a),
+        back:!b.hidden && b.querySelector('input').value ? read(b) : null};
+    });
+    if (people.length < 2) throw Error('Включите минимум двух участников.');
+    const places = $('manual').open ? [...$('places').querySelectorAll('label')].map(read) : [];
+    if ($('manual').open && !places.length) throw Error('Добавьте место или сверните ручной выбор.');
+    const body = {people:people.map(({origin,back})=>({origin,back})), places,
+      time:$('time').value, arrive:$('form').elements.timeMode.value === 'arrive',
+      metric:$('metric').value, minutes:+$('minutes').value, changes:+$('changes').value,
+      backTime:$('return').checked ? $('backTime').value : null};
+    $('status').textContent = 'Сверяем рейсы и пересадки…';
+    $('inputs').disabled = true;
+    const r = await fetch('/search',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(body),signal:AbortSignal.timeout(60000)});
+    const data = await r.json();
+    if (!r.ok) throw Error(data.error || 'Расчёт недоступен.');
+    if (!data.results.length) throw Error('Среди проверенных остановок нет подходящей для всех. Измените время, лимит или список мест.');
+    $('status').textContent = '';
+    render(data, people, 0);
+    if (e && innerWidth <= 850) $('answer').scrollIntoView();
+  } catch (error) {
+    $('status').textContent = error.message;
+  } finally { $('inputs').disabled = false; }
+}
+
+async function init() {
+  $('theme').onclick = () => document.documentElement.classList.toggle('dark');
+  network = await (await fetch('/network')).json();
+  const demo = network.source === 'demo', archive = network.source === 'moscow';
+  clock = new Intl.DateTimeFormat('ru',{timeZone:network.zone,hour:'2-digit',minute:'2-digit'});
+  calendar = new Intl.DateTimeFormat('ru',{timeZone:network.zone,day:'2-digit',month:'2-digit'});
+  $('source').textContent = demo ? 'Учебная сеть' : archive ? 'Москва · архив' : 'Локальный GTFS';
+  $('notice').textContent = (demo ? 'Учебные остановки и рейсы. ' : archive ?
+    'Архив mdb-3226, файлы мая 2025 года. Без метро и электричек. Не используйте для планирования реальной поездки. ' :
+    'Актуальность зависит от вашего GTFS. ') + 'От остановки до остановки, без данных о задержках. ' +
+    network.modes.map(t=>types[t] || 'GTFS '+t).join(' · ');
+  $('zone').textContent = network.zone;
+  for (const s of network.stops) {
+    s.label = s.name+' · '+s.id.slice(4);
+    s.search = normalize(s.label);
+    stops.set(s.id,s);
+    labels.set(s.label,s);
+  }
+  for (const id of ['time','backTime']) {
+    $(id).min = network.first+'T00:00';
+    $(id).max = network.last+'T23:59';
+    $(id).value = network.date+(id==='time'?'T10:00':'T18:00');
+  }
+  const initial = demo ? ['net_0','net_4','net_5'] : archive ? ['net_1002513','net_3153'] : [null,null];
+  initial.forEach(id=>addRow(true,id));
+  $('form').addEventListener('input',invalidate);
+  $('form').onsubmit = search;
+  $('return').onchange = controls;
+  $('manual').ontoggle = () => {
+    if ($('manual').open && !$('places').childElementCount) addRow(false);
+    controls(); invalidate();
+  };
+  $('add').onclick = () => addRow(true);
+  $('addPlace').onclick = () => addRow(false);
+  $('inputs').disabled = false;
+  if (demo || archive) await search();
+  else $('status').textContent = 'Выберите остановки отправления и запустите поиск.';
+}
+init().catch(()=>{ $('status').textContent='Нет связи с локальным сервером. Запустите app.py и откройте его страницу.'; });
