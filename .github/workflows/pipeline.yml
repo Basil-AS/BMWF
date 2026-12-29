@@ -1,0 +1,89 @@
+name: BMWF
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      changed: ${{ steps.version.outputs.changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: node docs/verify-examples.mjs
+      - run: node scripts/check.mjs
+      - run: bash scripts/package.sh
+      - id: version
+        shell: bash
+        run: |
+          echo "version=$(cat VERSION)" >> "$GITHUB_OUTPUT"
+          if ! git diff --quiet HEAD^1 HEAD -- VERSION; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  release:
+    needs: verify
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && needs.verify.outputs.changed == 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    concurrency: release-${{ needs.verify.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash scripts/package.sh
+      - name: Publish versioned archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ needs.verify.outputs.version }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$GITHUB_SHA"
+            exit 0
+          fi
+          test -z "$(git ls-remote --tags origin "refs/tags/$TAG")"
+          gh release create "$TAG" dist/*.zip dist/SHA256SUMS --target "$GITHUB_SHA" \
+            --title "BMWF $TAG" --notes-file dist/notes.md
+
+  cleanup:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - name: Remove the merged branch only if its tip has not moved
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init --quiet
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" |
+            jq -r --arg repo "$GITHUB_REPOSITORY" --arg sha "$GITHUB_SHA" '
+              .[] | select(.merged_at and .merge_commit_sha == $sha and .base.ref == "main"
+                and .head.repo.full_name == $repo) | [.head.ref, .head.sha] | @tsv' |
+            while IFS=$'\t' read -r branch sha; do
+              [[ "$branch" =~ ^(feature|fix|docs|release|hotfix)/[a-zA-Z0-9._-]+$ ]] || continue
+              ref="refs/heads/$branch"
+              [[ "$(git ls-remote origin "$ref" | cut -f1)" == "$sha" ]] || continue
+              git -c credential.helper='!gh auth git-credential' push --force-with-lease="$ref:$sha" origin ":$ref"
+            done
