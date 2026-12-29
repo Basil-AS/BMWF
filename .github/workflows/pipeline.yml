@@ -27,6 +27,7 @@ jobs:
           package-manager-cache: false
       - run: node docs/verify-examples.mjs
       - run: node scripts/check.mjs
+      - run: node tests/panel-smoke.mjs
       - run: bash scripts/package.sh
       - id: version
         shell: bash
