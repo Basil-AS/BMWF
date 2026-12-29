@@ -50,3 +50,10 @@ build/
 # Тесты
 coverage/
 .nyc_output/
+
+# Local routing engine and transport data
+.bmwf/
+__pycache__/
+*.pyc
+*.gtfs.zip
+*.osm.pbf

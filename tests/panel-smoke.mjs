@@ -4,7 +4,8 @@ import { readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { execFileSync } from 'node:child_process';
+import { chromium } from 'playwright-core';
+const browser = await chromium.launch({executablePath:process.env.CHROME || '/usr/bin/google-chrome'});
 
 function fixture() {
   const group = items => ({ each: fn => items.forEach(fn) });
@@ -44,7 +45,7 @@ function fixture() {
       search: async (_, { skip }) => ({
         properties: { get: () => 4 },
         geoObjects: group([1, 2].map(n => ({
-          geometry: { getCoordinates: () => [n + skip, n + skip] },
+          geometry: { getCoordinates: () => [10 + n + skip, 10 + n + skip] },
           properties: { getAll: () => ({ name: 'POI ' + (n + skip) }) }
         })))
       })
@@ -118,13 +119,14 @@ try {
     .replace('</body>', () => '<script>(' + exercise + ')()</script></body>');
   writeFileSync(file, html);
   for (const width of [390, 1280]) {
-    const dom = execFileSync('google-chrome', ['--headless', '--disable-gpu', '--disable-background-networking',
-      '--user-data-dir=' + join(tmp, 'profile-' + width), '--window-size=' + width + ',850',
-      '--virtual-time-budget=5000', '--dump-dom', pathToFileURL(file).href],
-    { timeout: 30000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-    assert.equal(dom.match(/<body[^>]*data-smoke="([^"]+)"/)?.[1], 'ok');
+    const page = await browser.newPage({viewport:{width,height:850}});
+    await page.goto(pathToFileURL(file).href);
+    await page.waitForSelector('body[data-smoke]', {timeout:10000});
+    assert.equal(await page.getAttribute('body', 'data-smoke'), 'ok');
+    await page.close();
     console.log('OK — панель, ширина окна ' + width);
   }
 } finally {
+  await browser.close();
   rmSync(tmp, { recursive: true, force: true });
 }
