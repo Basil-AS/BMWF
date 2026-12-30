@@ -57,3 +57,4 @@ __pycache__/
 *.pyc
 *.gtfs.zip
 *.osm.pbf
+*.osm

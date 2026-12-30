@@ -10,21 +10,23 @@ import ipaddress
 import socket
 import subprocess
 import threading
+import streets
 import time
 import urllib.request
 
 from network_data import VERSION, SNAPSHOT, MOSCOW_SHA, catalog, demo, digest, download, install
+from region import regional_feed, leaflet, city_map, oblast_map
 from planner import Planner, RoutingError
 
 ROOT = Path(__file__).resolve().parent
 LOCAL = str(ipaddress.IPv4Address(socket.INADDR_LOOPBACK))
 DAYS = 15
 ASSETS = {"/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
-          "/app.js": ("app.js", "text/javascript")}
+          "/map.js": ("map.js", "text/javascript"), "/app.js": ("app.js", "text/javascript")}
 
 
 @contextlib.contextmanager
-def router(binary, feed, work, first):
+def router(binary, feed, work, first, street=None):
     with socket.socket() as sock:
         sock.bind((LOCAL, 0))
         port = sock.getsockname()[1]
@@ -33,9 +35,20 @@ def router(binary, feed, work, first):
     local = work / "network.zip"
     if not local.exists() or digest(local) != digest(feed):
         shutil.copyfile(feed, local)
-    config = (f"server:\n  host: {LOCAL}\n  port: {port}\n"
+    config = (f"server:\n  host: {LOCAL}\n  port: {port}\nlimits:\n  onetoall_max_travel_minutes: 120\n"
               f"timetable:\n  first_day: {first}\n  num_days: {DAYS}\n"
               "  datasets:\n    net:\n      path: network.zip\n")
+    if street:
+        import os
+        street_file = work / "city.osm.pbf"
+        if street != street_file:
+            street_file.unlink(missing_ok=True)
+            try:
+                os.link(street, street_file)
+            except OSError:
+                shutil.copyfile(street, street_file)
+        config = ("osm: city.osm.pbf\nstreet_routing: true\ngeocoding: true\nosr_footpath: true\n" +
+                  config.replace("  datasets:", "  adjust_footpaths: true\n  datasets:"))
     (work / "config.yml").write_text(config, encoding="utf-8")
     print("Подготовка расписания…", flush=True)
     with (work / "import.log").open("w") as log:
@@ -77,9 +90,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(payload)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'")
+        self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; frame-ancestors 'none'; base-uri 'none'; object-src 'none'")
         self.end_headers()
-        self.wfile.write(payload)
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+            self.wfile.write(payload)
 
     def valid_host(self):
         return self.headers.get("Host") in (f"localhost:{self.server.server_port}",
@@ -90,17 +104,21 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(403, {})
         if self.path == "/network":
             return self.send(200, self.server.network)
+        if self.server.network["streets"] and self.path in ("/leaflet.js", "/leaflet.css", "/LICENSE"):
+            kind = {".js": "text/javascript", ".css": "text/css"}.get(Path(self.path).suffix, "text/plain")
+            return self.send(200, (ROOT / ".bmwf" / self.path[1:]).read_bytes(), kind)
         if self.path in ASSETS:
             name, kind = ASSETS[self.path]
             return self.send(200, (ROOT / "web" / name).read_bytes(), kind)
         self.send(404, {})
 
     def do_POST(self):
-        if (not self.valid_host() or self.path != "/search" or
+        if (not self.valid_host() or self.path not in ("/search", "/geocode", "/viewport") or
                 self.headers.get_content_type() != "application/json" or
                 self.headers.get("Origin", "http://" + self.headers["Host"]) != "http://" + self.headers["Host"]):
             return self.send(403, {})
-        if not self.server.busy.acquire(False):
+        gate = self.server.lookup if self.path != "/search" else self.server.busy
+        if not gate.acquire(False):
             return self.send(429, {"error": "Уже идёт расчёт. Повторите через несколько секунд."})
         try:
             self.connection.settimeout(10)
@@ -108,20 +126,27 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < size <= 8192:
                 return self.send(413, {})
             data = json.loads(self.rfile.read(size))
-            self.send(200, self.server.planner.search(data))
+            if self.path == "/viewport":
+                return self.send(200, streets.viewport(self.server.backdrop, data))
+            method = self.server.planner.geocode if self.path == "/geocode" else self.server.planner.search
+            self.send(200, method(data))
         except RoutingError as exc:
             self.send(502, {"error": str(exc)})
         except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
             self.send(400, {"error": "Проверьте остановки, период, ограничения и время возвращения."})
         finally:
-            self.server.busy.release()
+            gate.release()
 
 
 def main():
     parser = argparse.ArgumentParser(description="BMWF • локальный поиск встречи")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--gtfs", type=Path, help="Доверенный GTFS Schedule ZIP")
-    group.add_argument("--moscow", action="store_true", help="Загрузить архивный mdb-3226")
+    group.add_argument("--archive", action="store_true", help="Архивный mdb-3226")
+    group.add_argument("--moscow", action="store_true", help="Москва, оценочный GTFS и карта")
+    group.add_argument("--oblast", action="store_true", help="Москва и область, требуется osmium-tool")
+    parser.add_argument("--osm", type=Path, help="Свой регион OSM PBF")
+    parser.add_argument("--refresh", action="store_true", help="Обновить выгрузку и карту")
     parser.add_argument("--motis", type=Path, help=f"Свой бинарный файл MOTIS {VERSION}")
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
@@ -131,9 +156,15 @@ def main():
         binary = args.motis.resolve() if args.motis else install(work)
         if subprocess.check_output([binary, "--version"], text=True).strip().lstrip("v") != VERSION:
             raise ValueError(f"Используйте MOTIS {VERSION}")
+        street = args.osm.resolve() if args.osm else None
+        dates = None
         if args.gtfs:
             feed, source = args.gtfs.resolve(), "local"
-        elif args.moscow:
+        elif args.moscow or args.oblast:
+            feed, dates = regional_feed(work, args.refresh)
+            source = "bustime"
+            street = street or (oblast_map if args.oblast else city_map)(work, args.refresh)
+        elif args.archive:
             feed, source = download(SNAPSHOT, work / "mdb-3226.zip", MOSCOW_SHA), "moscow"
         else:
             feed, source = demo(work / "demo.zip"), "demo"
@@ -142,13 +173,23 @@ def main():
         stops, zone, modes = catalog(feed)
         today = datetime.now(zone).date()
         first = today - timedelta(days=1)
-        with router(binary, feed, work, first) as address:
-            planner = Planner(address, stops, zone, first, DAYS)
+        if dates and not dates[0] <= today <= dates[1]:
+            raise ValueError("Календарь Bustime не покрывает сегодня. Обновите данные через --refresh.")
+        if street:
+            leaflet(work)
+        server.backdrop = streets.build(work, street) if street and shutil.which("osmium") else None
+        with router(binary, feed, work, first, street) as address:
+            planner = Planner(address, stops, zone, first, DAYS, streets=bool(street))
+            if dates:
+                planner.first, planner.last = max(first, dates[0]), min(planner.last, dates[1])
+            server.lookup = threading.BoundedSemaphore(4)
             server.planner = planner
             server.busy = threading.Lock()
             server.network = dict(stops=list(stops.values()), zone=zone.key, source=source,
-                                  modes=modes, first=str(first), last=str(planner.last),
-                                  date=str(today + timedelta(days=1)))
+                                  streets=bool(street), backdrop=bool(server.backdrop), dates=list(map(str, dates or [])),
+                                  cityOnly=args.moscow and not args.osm,
+                                  modes=modes, first=str(planner.first), last=str(planner.last),
+                                  date=str(min(today + timedelta(days=1), planner.last)))
             print(f"BMWF • http://localhost:{server.server_port} • Ctrl+C для выхода", flush=True)
             server.serve_forever()
 

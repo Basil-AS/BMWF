@@ -12,7 +12,7 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     outputs:
       version: ${{ steps.version.outputs.version }}
       changed: ${{ steps.version.outputs.changed }}
@@ -31,6 +31,9 @@ jobs:
       - run: npm ci --prefix tests --ignore-scripts --no-audit --no-fund
       - run: node tests/panel-smoke.mjs
       - run: node tests/journeys.mjs
+      - name: Install OSM tools for synthetic street tests
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends osmium-tool
+      - run: node tests/streets.mjs
       - run: bash scripts/package.sh
       - id: version
         shell: bash
