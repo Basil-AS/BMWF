@@ -25,21 +25,31 @@ function ride(leg) {
   return ((modes[leg.mode] || leg.mode)+' '+name).trim();
 }
 const minutes = sec => Math.ceil(sec / 60) + ' мин';
+const signedMinutes = sec => {
+  const m = Math.round(sec / 60);
+  return (m >= 0 ? '+' : '−') + Math.abs(m) + ' мин';
+};
 const letter = i => 'АБВГДЕ'[i];
 const mark = i => el('span', letter(i), 'mark c' + i);
 const stops = new Map(), labels = new Map();
-let network, clock, calendar, counter = 0;
+let network, clock, calendar, counter = 0, calcVersion = 0, activeAbort = null, showingAll = false;
 const format = t => clock.format(t * 1000);
 const names = row => stops.get(row.place).name;
 const normalize = s => s.toLowerCase().replaceAll('ё','е').replace(/[«»"]/g,'');
 const active = () => [...$('people').children].filter(x => x.querySelector('input').checked);
 
 let atlas;
-async function post(path, body) {
+async function post(path, body, signal) {
+  const signals = [AbortSignal.timeout(60000)];
+  if (signal) signals.push(signal);
   const r = await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify(body),signal:AbortSignal.timeout(60000)});
+    body:JSON.stringify(body),signal:AbortSignal.any ? AbortSignal.any(signals) : signals[0]});
   const data = await r.json();
-  if (!r.ok) throw Error(data.error || 'Расчёт недоступен.');
+  if (!r.ok) {
+    const prefix = data.statusText && (!data.error || !data.error.startsWith(data.statusText))
+      ? data.statusText + '. ' : '';
+    throw Error(prefix + (data.error || 'Расчёт недоступен.'));
+  }
   return data;
 }
 function coordinates(text) {
@@ -110,6 +120,10 @@ function address(label,input,title) {
 }
 
 function invalidate() {
+  calcVersion++;
+  activeAbort?.abort();
+  activeAbort = null;
+  showingAll = false;
   atlas?.clear();
   $('answer').hidden = true;
   $('status').textContent = 'Параметры изменились. Запустите поиск ещё раз.';
@@ -178,9 +192,12 @@ function controls() {
     row.lastChild.disabled = $('people').childElementCount <= (network.streets ? 1 : 2);
   });
   $('add').disabled = $('people').childElementCount >= 6;
-  $('addPlace').disabled = $('places').childElementCount >= 12;
+  $('addPlace').disabled = $('places').childElementCount >= 64;
   $('backTime').required = $('return').checked;
   $('backTime').disabled = $('returnBox').hidden = !$('return').checked;
+  const isBalance = $('metric').value === 'balance';
+  $('deltaBox').hidden = !isBalance;
+  $('delta').disabled = !isBalance;
   for (const input of $('places').querySelectorAll('input')) input.disabled = !$('manual').open;
 }
 function addRow(person, id) {
@@ -242,21 +259,46 @@ function diagram(row, group) {
   add('text',{x,y:y+6},'★');
 }
 
+function formatTradeoff(row, group, metric) {
+  if (row.equalityExtra) {
+    return 'Доплата за равенство: ' +
+      row.equalityExtra.map((s, k) => letter(group[k].index) + ' ' + signedMinutes(s)).join(' · ');
+  }
+  if (metric === 'range' && row.equalityTradeoff) {
+    return 'Цена выравнивания: ' +
+      row.equalityTradeoff.map((s, k) => letter(group[k].index) + ' ' + signedMinutes(s)).join(' · ');
+  }
+  return '';
+}
+
 function render(data, group, index) {
-  const row = data.results[index];
+  const visible = showingAll && data.dominated?.length
+    ? [...data.results, ...data.dominated]
+    : data.results;
+  const safeIndex = Math.min(index, visible.length - 1);
+  const row = visible[safeIndex];
   $('answer').hidden = false;
-  $('rank').textContent = index ? 'ВАРИАНТ ' + (index + 1) : 'ЛУЧШИЙ ИЗ ПРОВЕРЕННЫХ';
+  $('rank').textContent = row.dominated
+    ? 'ВАРИАНТ ' + (safeIndex + 1) + ' · УСТУПАЕТ ПО ВРЕМЕНИ'
+    : (safeIndex ? 'ВАРИАНТ ' + (safeIndex + 1) : 'ЛУЧШИЙ ИЗ ПРОВЕРЕННЫХ');
   $('winner').textContent = names(row) + (network.streets ? '' : ' · '+row.place.slice(4));
   const destination=stops.get(row.place);
   $('meetingPin').textContent=network.streets ?
     (network.source==='bustime'?'Оценка · ':'')+'Точка встречи '+destination.lat.toFixed(6)+', '+destination.lon.toFixed(6) : '';
   $('summary').replaceChildren();
-  const mean = row.costs.reduce((a,b) => a+b,0)/group.length;
-  for (const [name,n] of [['Максимум',row.maximum],['Разница',row.spread],['В среднем',mean]]) {
+  const total = row.total ?? row.costs.reduce((a,b) => a+b,0);
+  const mean = total / group.length;
+  const cards = [['Максимум',row.maximum],['Разница',row.spread],['Сумма',total],['В среднем',mean]];
+  if (row.together !== null && row.together !== undefined) cards.push(['Вместе',row.together]);
+  for (const [name,n] of cards) {
     const box = el('div');
     box.append(el('small',name),el('b',minutes(n)));
     $('summary').append(box);
   }
+  const tradeoffText = formatTradeoff(row, group, data.metric);
+  $('tradeoff').hidden = !tradeoffText;
+  $('tradeoff').textContent = tradeoffText;
+
   if (atlas) atlas.show(row,group);
   else diagram(row,group);
   $('routes').replaceChildren();
@@ -282,22 +324,52 @@ function render(data, group, index) {
     block.append(mark(p.index),lines,el('b',minutes(row.costs[i])));
     $('routes').append(block);
   }
-  $('count').textContent = 'Подходит ' + data.results.length + ' из ' + data.checked;
+  const statusPrefix = data.statusText ? data.statusText + ' · ' : '';
+  const totalFeasible = data.feasible ?? data.results.length;
+  $('count').textContent = statusPrefix + 'подходит ' + totalFeasible +
+    (data.rejected ? ' · отброшено ' + data.rejected : '');
   $('options').replaceChildren();
-  data.results.forEach((v,i) => {
-    const btn = el('button',undefined,'choice');
-    btn.setAttribute('aria-pressed',String(i===index));
+  visible.forEach((v,i) => {
+    const btn = el('button',undefined,'choice' + (v.dominated ? ' dominated' : ''));
+    btn.type = 'button';
+    btn.setAttribute('aria-pressed',String(i===safeIndex));
     const label = el('span',names(v)+(network.streets ? '' : ' · '+v.place.slice(4)));
     label.append(el('small',v.costs.map((t,k)=>letter(group[k].index)+' '+minutes(t)).join('  ·  ')));
+    const note = formatTradeoff(v, group, data.metric);
+    if (note) label.append(el('small',note,'tradeoff-note'));
     btn.append(el('span',String(i+1)),label,el('b','Δ '+minutes(v.spread)));
     btn.onclick = () => { render(data,group,i); $('winner').scrollIntoView({block:'center'}); };
     $('options').append(btn);
   });
+
+  const moreBtn = $('more');
+  moreBtn.hidden = !data.hasMore;
+  if (data.hasMore) {
+    moreBtn.textContent = 'Проверить ещё (' + data.checked + ' из ' + data.considered + ')';
+    moreBtn.onclick = () => search(null, data.signature);
+  }
+  const toggleBtn = $('toggleAll');
+  const domCount = data.dominated?.length || 0;
+  toggleBtn.hidden = !domCount;
+  if (domCount) {
+    toggleBtn.textContent = (showingAll ? 'Скрыть проигрывающие (' : 'Показать все (+') + domCount + ')';
+    toggleBtn.onclick = () => {
+      showingAll = !showingAll;
+      render(data, group, showingAll ? safeIndex : Math.min(safeIndex, data.results.length - 1));
+    };
+  }
 }
 
-async function search(e) {
+async function search(e, continueFrom=null) {
   e?.preventDefault();
-  $('answer').hidden = true;
+  if (!continueFrom) {
+    $('answer').hidden = true;
+    showingAll = false;
+  }
+  const myVersion = ++calcVersion;
+  activeAbort?.abort();
+  const controller = new AbortController();
+  activeAbort = controller;
   try {
     const people = active().map(row => {
       const [a,b] = row.querySelectorAll('label');
@@ -310,18 +382,41 @@ async function search(e) {
     if ($('manual').open && !places.length) throw Error('Добавьте место или сверните ручной выбор.');
     const body = {people:people.map(({origin,back})=>({origin,back})), places,
       time:$('time').value, arrive:$('form').elements.timeMode.value === 'arrive',
-      metric:$('metric').value, minutes:+$('minutes').value, changes:+$('changes').value,
+      metric:$('metric').value, delta:+$('delta').value,
+      minutes:+$('minutes').value, changes:+$('changes').value,
       walk:+$('walk').value, backTime:$('return').checked ? $('backTime').value : null};
-    $('status').textContent = 'Сверяем рейсы и пересадки…';
+    if (continueFrom) body.continueFrom = continueFrom;
+    $('status').textContent = continueFrom ? 'Проверяем следующие варианты…' : 'Сверяем рейсы и пересадки…';
     $('inputs').disabled = true;
-    const data = await post('/search',body);
-    if (!data.results.length) throw Error('Среди проверенных мест нет подходящей для всех. Измените время, лимит или список мест.');
+    const data = await post('/search',body,controller.signal);
+    if (myVersion !== calcVersion) return;
+    if (!data.results.length) {
+      $('answer').hidden = true;
+      $('status').replaceChildren();
+      if (data.status === 'insufficient_data') {
+        $('status').textContent = 'Недостаточно данных: нет подходящей точки для проверки.';
+      } else if (data.hasMore) {
+        $('status').append(document.createTextNode(
+          data.statusText + ': пока нет подходящей для всех точки. '));
+        const resume = el('button','Продолжить поиск');
+        resume.type = 'button';
+        resume.onclick = () => search(null, data.signature);
+        $('status').append(resume);
+      } else {
+        $('status').textContent = (data.statusText || 'Среди проверенных мест') +
+          ': нет подходящей для всех. Измените время, лимит или список мест.';
+      }
+      return;
+    }
     $('status').textContent = '';
     render(data, people, 0);
     if (e && innerWidth <= 850) $('answer').scrollIntoView();
   } catch (error) {
+    if (error.name === 'AbortError' || myVersion !== calcVersion) return;
     $('status').textContent = error.message;
-  } finally { $('inputs').disabled = false; }
+  } finally {
+    if (myVersion === calcVersion) $('inputs').disabled = false;
+  }
 }
 
 async function init() {
@@ -366,6 +461,7 @@ async function init() {
   $('form').addEventListener('input',invalidate);
   $('form').onsubmit = search;
   $('return').onchange = controls;
+  $('metric').onchange = () => { controls(); invalidate(); };
   $('manual').ontoggle = () => {
     if ($('manual').open && !$('places').childElementCount) addRow(false);
     controls(); invalidate();

@@ -31,8 +31,32 @@ try {
     };
     await page.waitForSelector('#answer:not([hidden])');
     assert.match(await page.innerText('#winner'), /Центр/);
+    assert.match(await page.innerText('#count'), /Все варианты проверены/);
+    assert.equal(await page.isVisible('#deltaBox'), true);
     assert.equal(await page.locator('.trip').count(), 3);
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth));
+    if (await page.isVisible('#toggleAll')) {
+      let extraCalls = 0;
+      const counterFn = r => { if (r.url().endsWith('/search')) extraCalls++; };
+      page.on('request', counterFn);
+      const beforeCount = await page.locator('.choice').count();
+      await page.click('#toggleAll');
+      assert.ok(await page.locator('.choice').count() > beforeCount);
+      assert.ok(await page.locator('.choice.dominated').count() >= 1);
+      assert.equal(extraCalls, 0);
+      await page.click('#toggleAll');
+      page.off('request', counterFn);
+    }
+    await page.selectOption('#metric', 'range');
+    assert.equal(await page.isVisible('#deltaBox'), false);
+    const rangeData = await search();
+    assert.equal(rangeData.metric, 'range');
+    assert.ok(rangeData.results.some(r => Array.isArray(r.equalityExtra)));
+    assert.match(await page.innerText('#options'), /Доплата за равенство/);
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth));
+    await page.selectOption('#metric', 'balance');
+    assert.equal(await page.isVisible('#deltaBox'), true);
+    await search();
     await page.locator('.choice').nth(1).click();
     assert.match(await page.innerText('#rank'), /2/);
     await page.click('#theme');

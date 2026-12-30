@@ -131,7 +131,7 @@ class Handler(BaseHTTPRequestHandler):
             method = self.server.planner.geocode if self.path == "/geocode" else self.server.planner.search
             self.send(200, method(data))
         except RoutingError as exc:
-            self.send(502, {"error": str(exc)})
+            self.send(502, {"error": str(exc), "status": exc.status, "statusText": exc.status_text})
         except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
             self.send(400, {"error": "Проверьте остановки, период, ограничения и время возвращения."})
         finally:

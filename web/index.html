@@ -34,11 +34,15 @@
         <hr>
         <label>Как выбрать место
           <select id="metric">
-            <option value="balance">Баланс времени и разницы</option>
-            <option value="minimax">Сократить самый долгий путь</option>
-            <option value="range">Свести разницу к минимуму</option>
+            <option value="balance">Баланс</option>
+            <option value="sum">Быстрее для всех</option>
+            <option value="minimax">Самый долгий путь</option>
+            <option value="range">Поровну</option>
+            <option value="together">Больше времени вместе</option>
+            <option value="legacy_balance">Прежний баланс (4.1)</option>
           </select>
         </label>
+        <label id="deltaBox">Допустимая прибавка Δ к максимуму, мин<input type="number" id="delta" min="0" max="60" value="5" required></label>
         <div class="pair">
           <label>Минут в одну сторону<input type="number" id="minutes" min="10" max="120" value="60" required></label>
           <label>Макс. пересадок<select id="changes"><option>0</option><option>1</option><option selected>2</option><option>3</option><option>4</option></select></label>
@@ -46,7 +50,7 @@
         <label id="walkBox" hidden>Минут на один пеший участок<input type="number" id="walk" min="3" max="30" value="20"></label>
         <details id="manual">
           <summary>Задать места вручную</summary>
-          <p>Укажите до 12 точек вместо автоподбора. Сверните раздел, чтобы вернуться к автоматическому поиску.</p>
+          <p>Укажите до 64 точек вместо автоподбора. Сверните раздел, чтобы вернуться к автоматическому поиску.</p>
           <div id="places"></div><button type="button" id="addPlace">+ Вариант</button>
         </details>
         <button id="submit" class="primary">Найти место встречи</button>
@@ -69,12 +73,17 @@
           <h2 id="winner"></h2>
           <p id="meetingPin"></p>
           <div id="summary"></div>
+          <p id="tradeoff" hidden></p>
           <svg id="map" viewBox="0 0 620 224" role="img" aria-label="Схема связей остановок без масштаба"></svg>
           <small>Схема поездок туда · условные линии от старта до встречи</small>
           <div id="routes"></div>
         </article>
         <div class="row"><h2>Сравнить варианты</h2><small id="count"></small></div>
         <div id="options"></div>
+        <div id="listActions" class="actions">
+          <button type="button" id="more" hidden></button>
+          <button type="button" id="toggleAll" hidden></button>
+        </div>
         <p>Подбор ограничен проверенными местами. Близкие платформы могут различаться. Уточняйте переходы и актуальность рейсов перед поездкой.</p>
       </div>
     </section>
