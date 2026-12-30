@@ -62,3 +62,16 @@ hr{border:none;border-top:1px solid var(--line);margin:20px 0}
 footer{padding:32px 0}
 [hidden]{display:none!important}
 @media(max-width:850px){.layout{grid-template-columns:1fr}.wrap{max-width:650px}.result,fieldset{padding:16px}#summary{gap:16px}#summary b{font-size:18px}#source{font-size:10px}.bar{gap:5px}.logo{font-size:18px}input:not([type=checkbox],[type=radio]),select{font-size:16px}.pair{grid-template-columns:1fr 1fr}.trip{font-size:14px}}
+#geo{border-radius:18px;border:1px solid var(--line);background:var(--panel);padding:16px;margin-bottom:16px}
+#canvas{height:clamp(290px,42vh,490px);border-radius:12px;background:#edf1e9;margin:12px 0;isolation:isolate;color:#203530}
+.road{text-align:center;color:#5a695e;font:11px system-ui;text-shadow:1px 1px white,-1px -1px white;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pin{display:grid;place-items:center;width:28px;height:28px;font:bold 15px system-ui;color:white;border:2px solid white;border-radius:50%;box-shadow:0 2px 6px #26352c55}
+#walkBox{margin:12px 0}
+.suggest{max-height:250px;overflow:auto;background:var(--panel);border-radius:10px}
+.suggest button{display:block;width:100%;text-align:left;border-bottom:1px solid var(--line)}
+.suggest small{display:block;font-weight:400}
+#geo .row{flex-wrap:wrap}
+#geo small{font-size:12px}
+#mapHelp{font-size:13px}
+#canvas img{max-width:none}
+#meetingPin:not(:empty){margin:-5px 0 16px}

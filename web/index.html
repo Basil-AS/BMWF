@@ -6,6 +6,7 @@
   <title>BMWF · Где встречаемся?</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/style.css">
+  <script defer src="/map.js"></script>
   <script defer src="/app.js"></script>
 </head>
 <body>
@@ -42,20 +43,31 @@
           <label>Минут в одну сторону<input type="number" id="minutes" min="10" max="120" value="60" required></label>
           <label>Макс. пересадок<select id="changes"><option>0</option><option>1</option><option selected>2</option><option>3</option><option>4</option></select></label>
         </div>
+        <label id="walkBox" hidden>Минут на один пеший участок<input type="number" id="walk" min="3" max="30" value="20"></label>
         <details id="manual">
           <summary>Задать места вручную</summary>
-          <p>Укажите до 12 остановок вместо автоподбора. Сверните раздел, чтобы вернуться к автоматическому поиску.</p>
+          <p>Укажите до 12 точек вместо автоподбора. Сверните раздел, чтобы вернуться к автоматическому поиску.</p>
           <div id="places"></div><button type="button" id="addPlace">+ Вариант</button>
         </details>
         <button id="submit" class="primary">Найти место встречи</button>
       </fieldset>
     </form>
     <section aria-label="Сравнение маршрутов">
+      <article id="geo" hidden>
+        <div class="row"><h2>Карта поездки</h2><button id="fit" type="button">Показать все</button></div>
+        <p id="mapHelp">Укажите адрес или выберите поле и щёлкните на карте.</p>
+        <div id="canvas" aria-label="Интерактивная карта поездок"></div>
+        <div class="row"><small id="mapKey">Пунктир — пешком · линия — транспорт между остановками</small>
+          <button type="button" id="reverse" hidden>Обратно</button></div>
+        <small id="tileNotice"></small>
+        <button id="tiles" type="button" hidden>Включить подложку OSM по сети</button>
+      </article>
       <div id="status" role="status"></div>
       <div id="answer" hidden>
         <article class="result">
           <div class="eyebrow" id="rank"></div>
           <h2 id="winner"></h2>
+          <p id="meetingPin"></p>
           <div id="summary"></div>
           <svg id="map" viewBox="0 0 620 224" role="img" aria-label="Схема связей остановок без масштаба"></svg>
           <small>Схема поездок туда · условные линии от старта до встречи</small>
@@ -63,7 +75,7 @@
         </article>
         <div class="row"><h2>Сравнить варианты</h2><small id="count"></small></div>
         <div id="options"></div>
-        <p>Подбор ограничен проверенными остановками. Близкие платформы могут различаться. Уточняйте переходы и актуальность рейсов перед поездкой.</p>
+        <p>Подбор ограничен проверенными местами. Близкие платформы могут различаться. Уточняйте переходы и актуальность рейсов перед поездкой.</p>
       </div>
     </section>
   </div>

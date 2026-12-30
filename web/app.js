@@ -10,6 +10,20 @@ const types = {0:'Трамвай', 1:'Метро', 2:'Поезд', 3:'Автоб
   6:'Канатная дорога', 7:'Фуникулёр', 11:'Троллейбус', 12:'Монорельс'};
 const modes = {BUS:'Автобус', TRAM:'Трамвай', SUBWAY:'Метро', RAIL:'Поезд', FERRY:'Паром',
   REGIONAL_RAIL:'Электричка', WALK:'Пешком', TRANSFER:'Переход', TROLLEYBUS:'Троллейбус'};
+function ride(leg) {
+  const name = leg.line;
+  if (network.source==='bustime') {
+    if (leg.mode==='SUBWAY' && name==='14') return 'МЦК';
+    if (leg.mode==='REGIONAL_RAIL' || leg.mode==='RAIL') {
+      const pairs = [['Одинцово','Лобня'],['Подольск','Нахабино'],
+        ['Ипподром','Крюково'],['Апрелевка','Железнодорожная']];
+      const i = pairs.findIndex(pair=>pair.every(s=>name.includes(s)));
+      if (i>=0) return 'МЦД-'+(i+1)+' · '+name;
+      if (/^[ДD][1-4]$/.test(name)) return 'МЦД-'+name[1];
+    }
+  }
+  return ((modes[leg.mode] || leg.mode)+' '+name).trim();
+}
 const minutes = sec => Math.ceil(sec / 60) + ' мин';
 const letter = i => 'АБВГДЕ'[i];
 const mark = i => el('span', letter(i), 'mark c' + i);
@@ -20,7 +34,83 @@ const names = row => stops.get(row.place).name;
 const normalize = s => s.toLowerCase().replaceAll('ё','е').replace(/[«»"]/g,'');
 const active = () => [...$('people').children].filter(x => x.querySelector('input').checked);
 
+let atlas;
+async function post(path, body) {
+  const r = await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify(body),signal:AbortSignal.timeout(60000)});
+  const data = await r.json();
+  if (!r.ok) throw Error(data.error || 'Расчёт недоступен.');
+  return data;
+}
+function coordinates(text) {
+  const m = text.trim().match(/^(-?\d{1,2}(?:\.\d{1,9})?)[,;\s]\s*(-?\d{1,3}(?:\.\d{1,9})?)$/);
+  if (!m || Math.abs(+m[1])>90 || Math.abs(+m[2])>180) return;
+  const id=m[1]+','+m[2];
+  return {id,name:text.trim(),lat:+m[1],lon:+m[2]};
+}
+function address(label,input,title) {
+  const suggestions=el('div',undefined,'suggest');
+  label.append(input);
+  const wrap=el('div');
+  wrap.append(label,suggestions);
+  input.placeholder='Улица и дом, место или координаты';
+  let timer, version=0;
+  input.onfocus=()=>{
+    input.select();
+    const row=input.closest('.person');
+    atlas?.select(input,(row?.querySelector('.mark')?.textContent || '')+' '+title);
+  };
+  input.onchange=()=>{
+    const point=coordinates(input.value);
+    if (point) atlas?.preview(point);
+  };
+  input.oninput=()=>{
+    const q=input.value.trim(), id=++version;
+    clearTimeout(timer);
+    input.setCustomValidity('');
+    delete input.dataset.key;
+    suggestions.replaceChildren();
+    if (q.length<2 || coordinates(q)) return;
+    timer=setTimeout(async()=>{
+      try {
+        const items=await post('/geocode',{text:q});
+        if (id!==version) return;
+        suggestions.replaceChildren();
+        if (!items.length || items.every(x=>x.approximate)) {
+          suggestions.append(el('small','Нет точного совпадения. Проверьте дом или укажите координаты.'));
+        }
+        for (const p of items) {
+          const btn=el('button',p.name);
+          btn.type='button';
+          const kind={ADDRESS:'Адрес',PLACE:'Место',STOP:'Остановка'}[p.kind];
+          btn.append(el('small',[p.approximate?'Похожее':kind,p.area,
+            p.lat.toFixed(5)+', '+p.lon.toFixed(5)].filter(Boolean).join(' · ')));
+          btn.onclick=()=>{
+            input.value=p.name;
+            input.dataset.key=p.id;
+            input.setCustomValidity('');
+            if (!stops.has(p.id)) stops.set(p.id,p);
+            suggestions.replaceChildren();
+            invalidate(); atlas?.preview(p);
+          };
+          suggestions.append(btn);
+        }
+      } catch(error) {
+        if(id===version) suggestions.textContent=error.message;
+      }
+    },260);
+  };
+  input.onkeydown=e=>{
+    if (e.key==='Escape') {version++; suggestions.replaceChildren();}
+    if (e.key==='ArrowDown' || (e.key==='Enter' && suggestions.querySelector('button'))) {
+      e.preventDefault(); suggestions.querySelector('button')?.focus();
+    }
+  };
+  return wrap;
+}
+
 function invalidate() {
+  atlas?.clear();
   $('answer').hidden = true;
   $('status').textContent = 'Параметры изменились. Запустите поиск ещё раз.';
 }
@@ -29,11 +119,12 @@ function field(title, id) {
   const input = el('input');
   const list = el('datalist');
   list.id = 'list-' + counter++;
-  input.setAttribute('list', list.id);
+  if (!network.streets) input.setAttribute('list', list.id);
   input.autocomplete = 'off';
   input.placeholder = 'Название остановки';
   input.required = true;
   input.value = stops.get(id)?.label || '';
+  if (network.streets) return address(label,input,title);
   function suggest() {
     input.setCustomValidity('');
     const q = normalize(input.value);
@@ -55,6 +146,14 @@ function field(title, id) {
 }
 function read(label) {
   const input = label.querySelector('input');
+  if (network.streets) {
+    const p = coordinates(input.value);
+    if (p) { stops.set(p.id,p); return p.id; }
+    if (stops.has(input.dataset.key)) return input.dataset.key;
+    input.setCustomValidity('Выберите подсказку или введите широту и долготу');
+    input.reportValidity();
+    throw Error('Уточните место на карте или в списке.');
+  }
   const stop = labels.get(input.value);
   if (!stop) {
     input.setCustomValidity('Выберите остановку из списка с её кодом');
@@ -72,7 +171,11 @@ function controls() {
     origin.querySelector('input').disabled = !on;
     back.hidden = !$('return').checked || !on;
     back.querySelector('input').disabled = back.hidden;
-    row.lastChild.disabled = $('people').childElementCount <= 2;
+    if (network.streets) {
+      back.parentElement.hidden = back.hidden;
+      if (!on) origin.nextElementSibling.replaceChildren();
+    }
+    row.lastChild.disabled = $('people').childElementCount <= (network.streets ? 1 : 2);
   });
   $('add').disabled = $('people').childElementCount >= 6;
   $('addPlace').disabled = $('places').childElementCount >= 12;
@@ -143,7 +246,10 @@ function render(data, group, index) {
   const row = data.results[index];
   $('answer').hidden = false;
   $('rank').textContent = index ? 'ВАРИАНТ ' + (index + 1) : 'ЛУЧШИЙ ИЗ ПРОВЕРЕННЫХ';
-  $('winner').textContent = names(row) + ' · ' + row.place.slice(4);
+  $('winner').textContent = names(row) + (network.streets ? '' : ' · '+row.place.slice(4));
+  const destination=stops.get(row.place);
+  $('meetingPin').textContent=network.streets ?
+    (network.source==='bustime'?'Оценка · ':'')+'Точка встречи '+destination.lat.toFixed(6)+', '+destination.lon.toFixed(6) : '';
   $('summary').replaceChildren();
   const mean = row.costs.reduce((a,b) => a+b,0)/group.length;
   for (const [name,n] of [['Максимум',row.maximum],['Разница',row.spread],['В среднем',mean]]) {
@@ -151,7 +257,8 @@ function render(data, group, index) {
     box.append(el('small',name),el('b',minutes(n)));
     $('summary').append(box);
   }
-  diagram(row,group);
+  if (atlas) atlas.show(row,group);
+  else diagram(row,group);
   $('routes').replaceChildren();
   for (const [i,p] of group.entries()) {
     const block = el('div',undefined,'trip'), lines = el('div');
@@ -165,8 +272,12 @@ function render(data, group, index) {
       const stamp = t => (calendar.format(t*1000) === day ? '' : calendar.format(t*1000) + ' ') + format(t);
       const gap = trip.cost - (trip.end - trip.start);
       if (gap > 0) lines.append(el('p',(!j && $('form').elements.timeMode.value === 'arrive' ? 'Запас до встречи ' : 'До отправления ') + minutes(gap)));
+      const source = j ? names(row) : stops.get(p.origin).name;
+      const target = j ? stops.get(p.back || p.origin).name : names(row);
       for (const leg of trip.legs) lines.append(el('p',stamp(leg.start)+'–'+stamp(leg.end)+' · '+
-        (modes[leg.mode] || leg.mode)+' '+leg.line+' · '+leg.origin+' → '+leg.destination));
+        ride(leg)+(leg.distance ? ' '+Math.round(leg.distance)+' м' : '')+
+        ' · '+(leg.origin==='START' ? source : leg.origin)+' → '+(leg.destination==='END' ? target : leg.destination)+
+        (leg.streets?.length ? ' · '+leg.streets.join(', ') : '')));
     }
     block.append(mark(p.index),lines,el('b',minutes(row.costs[i])));
     $('routes').append(block);
@@ -176,7 +287,7 @@ function render(data, group, index) {
   data.results.forEach((v,i) => {
     const btn = el('button',undefined,'choice');
     btn.setAttribute('aria-pressed',String(i===index));
-    const label = el('span',names(v)+' · '+v.place.slice(4));
+    const label = el('span',names(v)+(network.streets ? '' : ' · '+v.place.slice(4)));
     label.append(el('small',v.costs.map((t,k)=>letter(group[k].index)+' '+minutes(t)).join('  ·  ')));
     btn.append(el('span',String(i+1)),label,el('b','Δ '+minutes(v.spread)));
     btn.onclick = () => { render(data,group,i); $('winner').scrollIntoView({block:'center'}); };
@@ -193,20 +304,18 @@ async function search(e) {
       return {row, index:[...$('people').children].indexOf(row),origin:read(a),
         back:!b.hidden && b.querySelector('input').value ? read(b) : null};
     });
-    if (people.length < 2) throw Error('Включите минимум двух участников.');
+    if (people.length < 2 && !(network.streets && people.length===1 && $('manual').open))
+      throw Error('Для одного участника задайте место вручную. Для автоподбора нужны двое.');
     const places = $('manual').open ? [...$('places').querySelectorAll('label')].map(read) : [];
     if ($('manual').open && !places.length) throw Error('Добавьте место или сверните ручной выбор.');
     const body = {people:people.map(({origin,back})=>({origin,back})), places,
       time:$('time').value, arrive:$('form').elements.timeMode.value === 'arrive',
       metric:$('metric').value, minutes:+$('minutes').value, changes:+$('changes').value,
-      backTime:$('return').checked ? $('backTime').value : null};
+      walk:+$('walk').value, backTime:$('return').checked ? $('backTime').value : null};
     $('status').textContent = 'Сверяем рейсы и пересадки…';
     $('inputs').disabled = true;
-    const r = await fetch('/search',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify(body),signal:AbortSignal.timeout(60000)});
-    const data = await r.json();
-    if (!r.ok) throw Error(data.error || 'Расчёт недоступен.');
-    if (!data.results.length) throw Error('Среди проверенных остановок нет подходящей для всех. Измените время, лимит или список мест.');
+    const data = await post('/search',body);
+    if (!data.results.length) throw Error('Среди проверенных мест нет подходящей для всех. Измените время, лимит или список мест.');
     $('status').textContent = '';
     render(data, people, 0);
     if (e && innerWidth <= 850) $('answer').scrollIntoView();
@@ -226,6 +335,20 @@ async function init() {
     'Архив mdb-3226, файлы мая 2025 года. Без метро и электричек. Не используйте для планирования реальной поездки. ' :
     'Актуальность зависит от вашего GTFS. ') + 'От остановки до остановки, без данных о задержках. ' +
     network.modes.map(t=>types[t] || 'GTFS '+t).join(' · ');
+  if (network.streets) {
+    if (network.source==='bustime') $('source').textContent = 'Москва и область · оценка';
+    $('notice').textContent = (network.source==='bustime'
+      ? 'Bustime от '+network.dates[0]+'. Время между остановками расчётное. Перед поездкой сверьте рейсы с перевозчиком. '
+      : archive ? 'Архив 2025 года. ' : 'Локальный GTFS. ')+
+      (network.cityOnly ? 'Карта ограничена частью Москвы. Для области запустите --oblast. ' : '')+
+      'Для точного входа укажите координаты. Адрес может вести к центру здания. Для поездки одного человека задайте место вручную.';
+    $('walkBox').hidden=false;
+    $('minutes').value=120;
+    $('changes').value=3;
+    $('map').setAttribute('hidden','');
+    $('map').nextElementSibling.hidden=true;
+    atlas=await makeMap(network.backdrop);
+  }
   $('zone').textContent = network.zone;
   for (const s of network.stops) {
     s.label = s.name+' · '+s.id.slice(4);
@@ -238,7 +361,7 @@ async function init() {
     $(id).max = network.last+'T23:59';
     $(id).value = network.date+(id==='time'?'T10:00':'T18:00');
   }
-  const initial = demo ? ['net_0','net_4','net_5'] : archive ? ['net_1002513','net_3153'] : [null,null];
+  const initial = network.streets ? [null,null] : demo ? ['net_0','net_4','net_5'] : archive ? ['net_1002513','net_3153'] : [null,null];
   initial.forEach(id=>addRow(true,id));
   $('form').addEventListener('input',invalidate);
   $('form').onsubmit = search;
@@ -250,7 +373,7 @@ async function init() {
   $('add').onclick = () => addRow(true);
   $('addPlace').onclick = () => addRow(false);
   $('inputs').disabled = false;
-  if (demo || archive) await search();
-  else $('status').textContent = 'Выберите остановки отправления и запустите поиск.';
+  if (!network.streets && (demo || archive)) await search();
+  else $('status').textContent = 'Выберите точки отправления и запустите поиск.';
 }
 init().catch(()=>{ $('status').textContent='Нет связи с локальным сервером. Запустите app.py и откройте его страницу.'; });

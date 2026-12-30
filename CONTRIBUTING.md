@@ -8,7 +8,7 @@
 
 ## Проверки
 
-Для разработки нужны Python 3.11+, часовые пояса IANA, Node.js 24, npm, Git и Chrome. При нестандартном расположении браузера задайте `CHROME` с путём к его исполняемому файлу. Первый сквозной тест загружает закреплённый движок. Сетевые ключи не требуются.
+Для разработки нужны Python 3.11+, часовые пояса IANA, Node.js 24, npm, Git и Chrome. Для теста улиц нужен osmium-tool. При нестандартном расположении браузера задайте `CHROME` с путём к его исполняемому файлу. Первый сквозной тест загружает закреплённый движок. Сетевые ключи не требуются.
 
 ```sh
 npm ci --prefix tests --ignore-scripts --no-audit --no-fund
@@ -17,6 +17,7 @@ node docs/verify-examples.mjs
 node scripts/check.mjs
 node tests/panel-smoke.mjs
 node tests/journeys.mjs
+node tests/streets.mjs
 git diff --check
 git diff --cached --check
 ```
