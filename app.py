@@ -21,7 +21,7 @@ import streets
 import venues
 
 ROOT = Path(__file__).resolve().parent
-APP_VERSION = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+APP_VERSION = (ROOT / "VERSION").read_text(encoding="utf-8").strip() if (ROOT / "VERSION").is_file() else "dev"
 LOCAL = str(ipaddress.IPv4Address(socket.INADDR_LOOPBACK))
 DAYS = 15
 ASSETS = {
