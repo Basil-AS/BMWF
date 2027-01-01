@@ -25,21 +25,31 @@ function ride(leg) {
   return ((modes[leg.mode] || leg.mode)+' '+name).trim();
 }
 const minutes = sec => Math.ceil(sec / 60) + ' мин';
+const signedMinutes = sec => {
+  const m = Math.round(sec / 60);
+  return (m >= 0 ? '+' : '−') + Math.abs(m) + ' мин';
+};
 const letter = i => 'АБВГДЕ'[i];
 const mark = i => el('span', letter(i), 'mark c' + i);
 const stops = new Map(), labels = new Map();
-let network, clock, calendar, counter = 0;
+let network, clock, calendar, counter = 0, calcVersion = 0, activeAbort = null, showingAll = false;
 const format = t => clock.format(t * 1000);
 const names = row => stops.get(row.place).name;
 const normalize = s => s.toLowerCase().replaceAll('ё','е').replace(/[«»"]/g,'');
 const active = () => [...$('people').children].filter(x => x.querySelector('input').checked);
 
-let atlas;
-async function post(path, body) {
+let atlas, showNearby = false;
+async function post(path, body, signal) {
+  const signals = [AbortSignal.timeout(60000)];
+  if (signal) signals.push(signal);
   const r = await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify(body),signal:AbortSignal.timeout(60000)});
+    body:JSON.stringify(body),signal:AbortSignal.any ? AbortSignal.any(signals) : signals[0]});
   const data = await r.json();
-  if (!r.ok) throw Error(data.error || 'Расчёт недоступен.');
+  if (!r.ok) {
+    const prefix = data.statusText && (!data.error || !data.error.startsWith(data.statusText))
+      ? data.statusText + '. ' : '';
+    throw Error(prefix + (data.error || 'Расчёт недоступен.'));
+  }
   return data;
 }
 function coordinates(text) {
@@ -110,6 +120,11 @@ function address(label,input,title) {
 }
 
 function invalidate() {
+  calcVersion++;
+  activeAbort?.abort();
+  activeAbort = null;
+  showingAll = showNearby = false;
+  $('diagnostics').hidden = $('cancel').hidden = true;
   atlas?.clear();
   $('answer').hidden = true;
   $('status').textContent = 'Параметры изменились. Запустите поиск ещё раз.';
@@ -169,7 +184,10 @@ function controls() {
     row.querySelector('input').ariaLabel = 'Участник ' + letter(i);
     const [origin,back] = row.querySelectorAll('label');
     origin.querySelector('input').disabled = !on;
-    back.hidden = !$('return').checked || !on;
+    back.hidden = !($('return').checked || $('personal').checked) || !on;
+    const limits = row.querySelector('.limits');
+    limits.hidden = !$('personal').checked || !on;
+    for (const input of limits.querySelectorAll('input')) input.disabled = limits.hidden;
     back.querySelector('input').disabled = back.hidden;
     if (network.streets) {
       back.parentElement.hidden = back.hidden;
@@ -178,9 +196,16 @@ function controls() {
     row.lastChild.disabled = $('people').childElementCount <= (network.streets ? 1 : 2);
   });
   $('add').disabled = $('people').childElementCount >= 6;
-  $('addPlace').disabled = $('places').childElementCount >= 12;
+  $('addPlace').disabled = $('places').childElementCount >= 64;
+  $('buffers').hidden = !$('personal').checked;
+  for (const input of $('buffers').querySelectorAll('input')) input.disabled = $('buffers').hidden;
+  $('catalogue').hidden = !Object.keys(network.categories || {}).length || $('manual').open;
+  $('venueFilters').hidden = !$('category').value;
   $('backTime').required = $('return').checked;
   $('backTime').disabled = $('returnBox').hidden = !$('return').checked;
+  const isBalance = $('metric').value === 'balance';
+  $('deltaBox').hidden = !isBalance;
+  $('delta').disabled = !isBalance;
   for (const input of $('places').querySelectorAll('input')) input.disabled = !$('manual').open;
 }
 function addRow(person, id) {
@@ -196,6 +221,18 @@ function addRow(person, id) {
     const back = field('Куда обратно · пусто для исходной', null);
     back.querySelector('input').required = false;
     fields.append(back);
+    const limits = el('div', undefined, 'limits');
+    for (const [key, title] of [['readyAt','Свободен с'],['homeBy','Дома не позже']]) {
+      const label = el('label',title);
+      const input = el('input');
+      input.className = key;
+      input.type = 'datetime-local';
+      input.min = network.first+'T00:00';
+      input.max = network.last+'T23:59';
+      label.append(input);
+      limits.append(label);
+    }
+    fields.append(limits);
   }
   const remove = el('button', '✕');
   remove.type = 'button';
@@ -242,21 +279,61 @@ function diagram(row, group) {
   add('text',{x,y:y+6},'★');
 }
 
+function formatTradeoff(row, group, metric) {
+  if (row.equalityExtra) {
+    return 'Доплата за равенство: ' +
+      row.equalityExtra.map((s, k) => letter(group[k].index) + ' ' + signedMinutes(s)).join(' · ');
+  }
+  if (metric === 'range' && row.equalityTradeoff) {
+    return 'Цена выравнивания: ' +
+      row.equalityTradeoff.map((s, k) => letter(group[k].index) + ' ' + signedMinutes(s)).join(' · ');
+  }
+  return '';
+}
+
 function render(data, group, index) {
-  const row = data.results[index];
+  const ordered = showingAll && data.dominated?.length
+    ? [...data.results, ...data.dominated]
+    : data.results;
+  const visible = showNearby ? ordered : ordered.filter(r=>!r.near);
+  const nearCount = ordered.filter(r=>r.near).length;
+  $('nearby').hidden = !nearCount;
+  $('nearby').textContent = showNearby ? 'Скрыть соседние' : 'Соседние места (+'+nearCount+')';
+  $('nearby').onclick = () => { showNearby = !showNearby; render(data,group,0); };
+  const safeIndex = Math.min(index, visible.length - 1);
+  const row = visible[safeIndex];
   $('answer').hidden = false;
-  $('rank').textContent = index ? 'ВАРИАНТ ' + (index + 1) : 'ЛУЧШИЙ ИЗ ПРОВЕРЕННЫХ';
+  $('rank').textContent = row.dominated
+    ? 'ВАРИАНТ ' + (safeIndex + 1) + ' · УСТУПАЕТ ПО ВРЕМЕНИ'
+    : (safeIndex ? 'ВАРИАНТ ' + (safeIndex + 1) : 'ЛУЧШИЙ ИЗ ПРОВЕРЕННЫХ');
   $('winner').textContent = names(row) + (network.streets ? '' : ' · '+row.place.slice(4));
   const destination=stops.get(row.place);
   $('meetingPin').textContent=network.streets ?
     (network.source==='bustime'?'Оценка · ':'')+'Точка встречи '+destination.lat.toFixed(6)+', '+destination.lon.toFixed(6) : '';
+  const v = row.venue;
+  if (v) {
+    const kind = {point:'Метка OSM',entrance:'Вход на контуре',area:'Примерный центр, проверьте вход'}[v.pin];
+    $('meetingPin').textContent = [network.categories[v.category], v.address, kind,
+      row.opening==='open' ? 'Открыто по OSM' : 'Часы требуют уточнения', v.hours,
+      v.doorHours && 'Вход '+v.doorHours, $('meetingPin').textContent].filter(Boolean).join(' · ');
+  }
+  const windowTime = t=>calendar.format(t*1000)+' '+format(t);
+  $('windowInfo').textContent = (network.source==='bustime'?'По оценке · ':'')+
+    'Начало '+windowTime(row.meetingStart)+(row.meetingEnd>row.meetingStart?' — '+windowTime(row.meetingEnd):'');
   $('summary').replaceChildren();
-  const mean = row.costs.reduce((a,b) => a+b,0)/group.length;
-  for (const [name,n] of [['Максимум',row.maximum],['Разница',row.spread],['В среднем',mean]]) {
+  const total = row.total ?? row.costs.reduce((a,b) => a+b,0);
+  const mean = total / group.length;
+  const cards = [['Максимум',row.maximum],['Разница',row.spread],['Сумма',total],['В среднем',mean]];
+  if (row.together !== null && row.together !== undefined) cards.push(['Вместе',row.together]);
+  for (const [name,n] of cards) {
     const box = el('div');
     box.append(el('small',name),el('b',minutes(n)));
     $('summary').append(box);
   }
+  const tradeoffText = formatTradeoff(row, group, data.metric);
+  $('tradeoff').hidden = !tradeoffText;
+  $('tradeoff').textContent = tradeoffText;
+
   if (atlas) atlas.show(row,group);
   else diagram(row,group);
   $('routes').replaceChildren();
@@ -268,7 +345,7 @@ function render(data, group, index) {
       const prefix = j ? 'Обратно' : 'Туда';
       lines.append(el('p',prefix + ' · ' + minutes(trip.cost) + ' · пересадок ' + trip.changes));
       if (!trip.legs.length) lines.append(el('p','Уже на месте'));
-      const day = (j ? $('backTime') : $('time')).value.slice(5,10).split('-').reverse().join('.');
+      const day = (j && $('return').checked ? $('backTime') : $('time')).value.slice(5,10).split('-').reverse().join('.');
       const stamp = t => (calendar.format(t*1000) === day ? '' : calendar.format(t*1000) + ' ') + format(t);
       const gap = trip.cost - (trip.end - trip.start);
       if (gap > 0) lines.append(el('p',(!j && $('form').elements.timeMode.value === 'arrive' ? 'Запас до встречи ' : 'До отправления ') + minutes(gap)));
@@ -282,46 +359,148 @@ function render(data, group, index) {
     block.append(mark(p.index),lines,el('b',minutes(row.costs[i])));
     $('routes').append(block);
   }
-  $('count').textContent = 'Подходит ' + data.results.length + ' из ' + data.checked;
+  const statusPrefix = data.statusText ? data.statusText + ' · ' : '';
+  const totalFeasible = data.feasible ?? data.results.length;
+  $('count').textContent = statusPrefix + 'подходит ' + totalFeasible +
+    (data.rejected ? ' · отброшено ' + data.rejected : '');
   $('options').replaceChildren();
-  data.results.forEach((v,i) => {
-    const btn = el('button',undefined,'choice');
-    btn.setAttribute('aria-pressed',String(i===index));
+  visible.forEach((v,i) => {
+    const btn = el('button',undefined,'choice' + (v.dominated ? ' dominated' : ''));
+    btn.type = 'button';
+    btn.setAttribute('aria-pressed',String(i===safeIndex));
     const label = el('span',names(v)+(network.streets ? '' : ' · '+v.place.slice(4)));
     label.append(el('small',v.costs.map((t,k)=>letter(group[k].index)+' '+minutes(t)).join('  ·  ')));
+    if (v.venue) label.append(el('small',[network.categories[v.category],v.venue.address,
+      v.opening==='open'?'Открыто по OSM':'Часы неизвестны'].filter(Boolean).join(' · ')));
+    if (v.near) label.append(el('small','Рядом с '+stops.get(v.near).name));
+    const note = formatTradeoff(v, group, data.metric);
+    if (note) label.append(el('small',note,'tradeoff-note'));
     btn.append(el('span',String(i+1)),label,el('b','Δ '+minutes(v.spread)));
     btn.onclick = () => { render(data,group,i); $('winner').scrollIntoView({block:'center'}); };
     $('options').append(btn);
   });
+
+  const moreBtn = $('more');
+  moreBtn.hidden = !data.hasMore;
+  if (data.hasMore) {
+    moreBtn.textContent = 'Проверить ещё (' + data.checked + ' из ' + data.considered + ')';
+    moreBtn.onclick = () => search(null, data.signature);
+  }
+  const toggleBtn = $('toggleAll');
+  const domCount = data.dominated?.length || 0;
+  toggleBtn.hidden = !domCount;
+  if (domCount) {
+    toggleBtn.textContent = (showingAll ? 'Скрыть проигрывающие (' : 'Показать все (+') + domCount + ')';
+    toggleBtn.onclick = () => {
+      showingAll = !showingAll;
+      render(data, group, showingAll ? safeIndex : Math.min(safeIndex, data.results.length - 1));
+    };
+  }
 }
 
-async function search(e) {
+function explain(data, group) {
+  const area = $('diagnostics');
+  area.replaceChildren();
+  area.hidden = true;
+  if (!data.failures?.length && !data.suggestion) return;
+  const reasons = {out:'нет пути туда с заданными ограничениями',return:'нет подходящего возврата',
+    ready:'нужно выйти раньше',deadline:'возвращение позже срока',short:'не хватает времени вместе',
+    closed:'закрыто в нужное время',unknown:'часы работы неизвестны'};
+  area.hidden = false;
+  if (data.suggestion) {
+    const s = data.suggestion;
+    const btn = el('button','Проверить с лимитом '+s.walk+' мин');
+    btn.type = 'button';
+    btn.onclick = () => { $('walk').value=s.walk; invalidate(); $('form').requestSubmit(); };
+    area.append(el('p',(s.name || 'Место')+' · при увеличении лимита ходьбы на '+s.extra+
+      ' мин нашлись поездки для всей группы.'),btn);
+  }
+  const details = el('details');
+  details.append(el('summary','Почему некоторые места не подошли'));
+  for (const f of data.failures || []) {
+    const who = Number.isInteger(f.person) ? 'Участник '+letter(group[f.person].index) : '';
+    details.append(el('p',[f.name || stops.get(f.place)?.name || f.place,who,reasons[f.reason],
+      f.seconds ? minutes(f.seconds) : ''].filter(Boolean).join(' · ')));
+  }
+  if (data.failures?.length) area.append(details);
+}
+
+async function search(e, continueFrom=null) {
   e?.preventDefault();
-  $('answer').hidden = true;
+  if (!continueFrom) {
+    $('answer').hidden = true;
+    showingAll = false;
+  }
+  showNearby = false;
+  $('diagnostics').hidden = true;
+  const myVersion = ++calcVersion;
+  activeAbort?.abort();
+  const controller = new AbortController();
+  activeAbort = controller;
   try {
+    const personal = $('personal').checked;
+    const category = $('catalogue').hidden ? '' : $('category').value;
     const people = active().map(row => {
       const [a,b] = row.querySelectorAll('label');
       return {row, index:[...$('people').children].indexOf(row),origin:read(a),
+        readyAt:personal ? row.querySelector('.readyAt').value : '',
+        homeBy:personal ? row.querySelector('.homeBy').value : '',
         back:!b.hidden && b.querySelector('input').value ? read(b) : null};
     });
-    if (people.length < 2 && !(network.streets && people.length===1 && $('manual').open))
+    if (people.length < 2 && !(network.streets && people.length===1 && ($('manual').open || category)))
       throw Error('Для одного участника задайте место вручную. Для автоподбора нужны двое.');
     const places = $('manual').open ? [...$('places').querySelectorAll('label')].map(read) : [];
     if ($('manual').open && !places.length) throw Error('Добавьте место или сверните ручной выбор.');
-    const body = {people:people.map(({origin,back})=>({origin,back})), places,
+    if (!$('return').checked && people.some(p=>p.homeBy) && !people.every(p=>p.homeBy))
+      throw Error('Задайте срок дома для каждого или включите общее время обратной поездки.');
+    const body = {people:people.map(({origin,back,readyAt,homeBy})=>({origin,back,readyAt,homeBy})), places,
+      category, openOnly:!!category && $('openOnly').checked, venueText:category ? $('venueText').value : '',
+      entry:personal ? +$('entry').value : 0, exit:personal ? +$('exit').value : 0,
+      duration:personal ? +$('duration').value : 0, diagnose:network.streets,
       time:$('time').value, arrive:$('form').elements.timeMode.value === 'arrive',
-      metric:$('metric').value, minutes:+$('minutes').value, changes:+$('changes').value,
+      metric:$('metric').value, delta:+$('delta').value,
+      minutes:+$('minutes').value, changes:+$('changes').value,
       walk:+$('walk').value, backTime:$('return').checked ? $('backTime').value : null};
-    $('status').textContent = 'Сверяем рейсы и пересадки…';
+    if (continueFrom) body.continueFrom = continueFrom;
+    $('status').textContent = continueFrom ? 'Проверяем следующие варианты…' : 'Сверяем рейсы и пересадки…';
+    $('cancel').hidden = false;
     $('inputs').disabled = true;
-    const data = await post('/search',body);
-    if (!data.results.length) throw Error('Среди проверенных мест нет подходящей для всех. Измените время, лимит или список мест.');
+    const data = await post('/search',body,controller.signal);
+    if (myVersion !== calcVersion) return;
+    for (const row of [...data.results,...data.dominated]) {
+      if (row.venue) stops.set(row.place,row.venue);
+    }
+    explain(data,people);
+    if (!data.results.length) {
+      $('answer').hidden = true;
+      $('status').replaceChildren();
+      if (data.status === 'insufficient_data') {
+        $('status').textContent = 'Недостаточно данных: нет подходящей точки для проверки.';
+      } else if (data.hasMore) {
+        $('status').append(document.createTextNode(
+          data.statusText + ': пока нет подходящей для всех точки. '));
+        const resume = el('button','Продолжить поиск');
+        resume.type = 'button';
+        resume.onclick = () => search(null, data.signature);
+        $('status').append(resume);
+      } else {
+        $('status').textContent = (data.statusText || 'Среди проверенных мест') +
+          ': нет подходящей для всех. Измените время, лимит или список мест.';
+      }
+      return;
+    }
     $('status').textContent = '';
     render(data, people, 0);
     if (e && innerWidth <= 850) $('answer').scrollIntoView();
   } catch (error) {
+    if (error.name === 'AbortError' || myVersion !== calcVersion) return;
     $('status').textContent = error.message;
-  } finally { $('inputs').disabled = false; }
+  } finally {
+    if (myVersion === calcVersion) {
+      $('inputs').disabled = false;
+      $('cancel').hidden = true;
+    }
+  }
 }
 
 async function init() {
@@ -362,10 +541,19 @@ async function init() {
     $(id).value = network.date+(id==='time'?'T10:00':'T18:00');
   }
   const initial = network.streets ? [null,null] : demo ? ['net_0','net_4','net_5'] : archive ? ['net_1002513','net_3153'] : [null,null];
+  for (const [k,name] of Object.entries(network.categories || {})) $('category').add(new Option(name,k));
+  $('category').onchange = controls;
+  $('personal').onchange = controls;
+  $('cancel').onclick = () => {
+    invalidate();
+    $('inputs').disabled = false;
+    $('status').textContent = 'Поиск отменён. Сервер может завершать текущую партию.';
+  };
   initial.forEach(id=>addRow(true,id));
   $('form').addEventListener('input',invalidate);
   $('form').onsubmit = search;
   $('return').onchange = controls;
+  $('metric').onchange = () => { controls(); invalidate(); };
   $('manual').ontoggle = () => {
     if ($('manual').open && !$('places').childElementCount) addRow(false);
     controls(); invalidate();

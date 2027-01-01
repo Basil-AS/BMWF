@@ -22,6 +22,25 @@
       <fieldset id="inputs" disabled>
         <div class="row"><h2>Участники</h2><button type="button" id="add">+ Добавить</button></div>
         <div id="people"></div>
+        <label class="inline"><input type="checkbox" id="personal"> Личные сроки и запас времени</label>
+        <div id="buffers" class="inset" hidden>
+          <div class="pair">
+            <label>Вход, мин<input id="entry" type="number" min="0" max="60" value="0" required></label>
+            <label>Выход, мин<input id="exit" type="number" min="0" max="60" value="0" required></label>
+          </div>
+          <label>Минимум вместе, мин<input id="duration" type="number" min="0" max="1440" value="0" required></label>
+          <small>Укажите сроки дома для всех, чтобы рассчитать общий уход, или задайте время обратного выезда ниже.</small>
+        </div>
+        <div id="catalogue" hidden>
+          <hr>
+          <h2>Где проведём время?</h2>
+          <label>Категория<select id="category"><option value="">Остановки и станции</option><option value="all">Все заведения и прогулки</option></select></label>
+          <div id="venueFilters" hidden>
+            <label>Название, улица или кухня<input type="search" id="venueText" maxlength="100" placeholder="Например, пицца"></label>
+            <label class="inline"><input type="checkbox" id="openOnly"> Только с подходящими часами работы</label>
+            <small>По данным OSM. Без длительности проверим момент встречи. Билеты и места уточняйте отдельно.</small>
+          </div>
+        </div>
         <hr>
         <div class="row"><h2>Когда</h2><small id="zone"></small></div>
         <div class="switch">
@@ -34,11 +53,15 @@
         <hr>
         <label>Как выбрать место
           <select id="metric">
-            <option value="balance">Баланс времени и разницы</option>
-            <option value="minimax">Сократить самый долгий путь</option>
-            <option value="range">Свести разницу к минимуму</option>
+            <option value="balance">Баланс</option>
+            <option value="sum">Быстрее для всех</option>
+            <option value="minimax">Самый долгий путь</option>
+            <option value="range">Поровну</option>
+            <option value="together">Больше времени вместе</option>
+            <option value="legacy_balance">Прежний баланс (4.1)</option>
           </select>
         </label>
+        <label id="deltaBox">Допустимая прибавка Δ к максимуму, мин<input type="number" id="delta" min="0" max="60" value="5" required></label>
         <div class="pair">
           <label>Минут в одну сторону<input type="number" id="minutes" min="10" max="120" value="60" required></label>
           <label>Макс. пересадок<select id="changes"><option>0</option><option>1</option><option selected>2</option><option>3</option><option>4</option></select></label>
@@ -46,11 +69,12 @@
         <label id="walkBox" hidden>Минут на один пеший участок<input type="number" id="walk" min="3" max="30" value="20"></label>
         <details id="manual">
           <summary>Задать места вручную</summary>
-          <p>Укажите до 12 точек вместо автоподбора. Сверните раздел, чтобы вернуться к автоматическому поиску.</p>
+          <p>Укажите до 64 точек вместо автоподбора. Сверните раздел, чтобы вернуться к автоматическому поиску.</p>
           <div id="places"></div><button type="button" id="addPlace">+ Вариант</button>
         </details>
         <button id="submit" class="primary">Найти место встречи</button>
       </fieldset>
+      <button id="cancel" type="button" hidden>Отменить поиск</button>
     </form>
     <section aria-label="Сравнение маршрутов">
       <article id="geo" hidden>
@@ -63,23 +87,31 @@
         <button id="tiles" type="button" hidden>Включить подложку OSM по сети</button>
       </article>
       <div id="status" role="status"></div>
+      <div id="diagnostics" hidden></div>
       <div id="answer" hidden>
         <article class="result">
           <div class="eyebrow" id="rank"></div>
           <h2 id="winner"></h2>
           <p id="meetingPin"></p>
+          <p id="windowInfo"></p>
           <div id="summary"></div>
+          <p id="tradeoff" hidden></p>
           <svg id="map" viewBox="0 0 620 224" role="img" aria-label="Схема связей остановок без масштаба"></svg>
           <small>Схема поездок туда · условные линии от старта до встречи</small>
           <div id="routes"></div>
         </article>
         <div class="row"><h2>Сравнить варианты</h2><small id="count"></small></div>
         <div id="options"></div>
+        <div id="listActions" class="actions">
+          <button type="button" id="nearby" hidden></button>
+          <button type="button" id="more" hidden></button>
+          <button type="button" id="toggleAll" hidden></button>
+        </div>
         <p>Подбор ограничен проверенными местами. Близкие платформы могут различаться. Уточняйте переходы и актуальность рейсов перед поездкой.</p>
       </div>
     </section>
   </div>
 </main>
-<footer class="wrap">BMWF 4 · Локальный расчёт по GTFS · MOTIS 2.11.4</footer>
+<footer class="wrap">BMWF 4.2 · Локальный расчёт по GTFS · MOTIS 2.11.4</footer>
 </body>
 </html>

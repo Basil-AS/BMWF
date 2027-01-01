@@ -75,3 +75,33 @@ footer{padding:32px 0}
 #mapHelp{font-size:13px}
 #canvas img{max-width:none}
 #meetingPin:not(:empty){margin:-5px 0 16px}
+#deltaBox{margin-top:12px}
+#tradeoff{margin-top:12px;padding:8px 12px;background:var(--tint);border-radius:10px;color:var(--ink);font-size:13px}
+.tradeoff-note{color:var(--green)}
+.choice.dominated{opacity:.82;border-style:dashed}
+.actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:10px}
+.actions button{background:var(--panel);border:1px solid var(--line);padding:9px 14px}
+#windowInfo{color:var(--green);font-weight:600;margin-bottom:12px}
+#catalogue label,.limits label,#buffers label{margin-top:9px}
+#buffers .pair{margin-top:0}
+.inset,#diagnostics{background:var(--tint);padding:12px;border-radius:12px;margin:12px 0}
+#diagnostics details:first-child{margin:0}
+#diagnostics button,#cancel{border:1px solid var(--line);background:var(--panel);margin-top:8px}
+#cancel{width:100%}
+#options span,#winner,#meetingPin,#diagnostics{overflow-wrap:anywhere}
+input[type=datetime-local]{min-width:0;max-width:100%}
+.layout>*,.person>div>div,.trip>div,.choice>span,.row>*{min-width:0}
+.layout>*,fieldset,form,section,#geo,#canvas{max-width:100%}
+#geo,#canvas{min-width:0}
+#canvas{overflow:hidden}
+.row{flex-wrap:wrap}
+#count,.suggest button,.trip,.choice,.actions button,#notice,#status,#windowInfo{overflow-wrap:anywhere}
+@media(max-width:850px){
+  .layout{grid-template-columns:minmax(0,1fr)}
+  .pair,.switch{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .person input[type=datetime-local]{padding-inline:4px;font-size:14px}
+  .person>div{width:0}
+  #category{white-space:normal}
+  .trip{flex-wrap:wrap}
+  .trip>div{flex:1 1 48%}
+}

@@ -11,6 +11,7 @@ import socket
 import subprocess
 import threading
 import streets
+import venues
 import time
 import urllib.request
 
@@ -131,7 +132,7 @@ class Handler(BaseHTTPRequestHandler):
             method = self.server.planner.geocode if self.path == "/geocode" else self.server.planner.search
             self.send(200, method(data))
         except RoutingError as exc:
-            self.send(502, {"error": str(exc)})
+            self.send(502, {"error": str(exc), "status": exc.status, "statusText": exc.status_text})
         except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
             self.send(400, {"error": "Проверьте остановки, период, ограничения и время возвращения."})
         finally:
@@ -178,14 +179,17 @@ def main():
         if street:
             leaflet(work)
         server.backdrop = streets.build(work, street) if street and shutil.which("osmium") else None
+        catalogue = venues.build(work, street) if server.backdrop else None
         with router(binary, feed, work, first, street) as address:
             planner = Planner(address, stops, zone, first, DAYS, streets=bool(street))
+            planner.catalogue = catalogue
             if dates:
                 planner.first, planner.last = max(first, dates[0]), min(planner.last, dates[1])
             server.lookup = threading.BoundedSemaphore(4)
             server.planner = planner
             server.busy = threading.Lock()
             server.network = dict(stops=list(stops.values()), zone=zone.key, source=source,
+                                  categories={k: v[0] for k, v in venues.GROUPS.items()} if catalogue else {},
                                   streets=bool(street), backdrop=bool(server.backdrop), dates=list(map(str, dates or [])),
                                   cityOnly=args.moscow and not args.osm,
                                   modes=modes, first=str(planner.first), last=str(planner.last),
