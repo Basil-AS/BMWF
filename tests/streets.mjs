@@ -66,6 +66,11 @@ try {
   assert.equal(pick.opening,'open');
   await page.waitForSelector('#answer:not([hidden])');
   assert.match(await page.innerText('#winner'), /Учебное кафе/);
+  const overflow=await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth ? [] :
+    [...document.querySelectorAll('main,form,fieldset,section,article,button,label,input,select,p,h2,small')]
+      .filter(e=>e.getBoundingClientRect().right>innerWidth)
+      .map(e=>[e.id || e.tagName,Math.ceil(e.getBoundingClientRect().right)]));
+  assert.deepEqual(overflow,[]);
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth));
   await start.focus();
   await page.locator('#canvas').click({position:{x:130,y:125}});

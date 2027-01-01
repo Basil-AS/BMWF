@@ -90,3 +90,18 @@ footer{padding:32px 0}
 #cancel{width:100%}
 #options span,#winner,#meetingPin,#diagnostics{overflow-wrap:anywhere}
 input[type=datetime-local]{min-width:0;max-width:100%}
+.layout>*,.person>div>div,.trip>div,.choice>span,.row>*{min-width:0}
+.layout>*,fieldset,form,section,#geo,#canvas{max-width:100%}
+#geo,#canvas{min-width:0}
+#canvas{overflow:hidden}
+.row{flex-wrap:wrap}
+#count,.suggest button,.trip,.choice,.actions button,#notice,#status,#windowInfo{overflow-wrap:anywhere}
+@media(max-width:850px){
+  .layout{grid-template-columns:minmax(0,1fr)}
+  .pair,.switch{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .person input[type=datetime-local]{padding-inline:4px;font-size:14px}
+  .person>div{width:0}
+  #category{white-space:normal}
+  .trip{flex-wrap:wrap}
+  .trip>div{flex:1 1 48%}
+}
