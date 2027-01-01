@@ -52,6 +52,68 @@ def check_pbf(path):
             raise MapError("Получен файл другого формата. Нужна карта .osm.pbf.")
 
 
+
+
+def _meta_path(target):
+    return target.with_name(target.name + ".meta.json")
+
+
+def _read_meta(target):
+    mp = _meta_path(target)
+    if mp.is_file():
+        try:
+            return json.loads(mp.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pass
+    return {}
+
+
+def _write_meta(target, url, headers):
+    meta = {
+        "url": url,
+        "etag": (headers.get("ETag") or "").strip(),
+        "last_modified": (headers.get("Last-Modified") or "").strip(),
+        "content_length": (headers.get("Content-Length") or "").strip(),
+    }
+    try:
+        _meta_path(target).write_text(json.dumps(meta), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def remote_unchanged(url, target):
+    """Return True if target exists and remote ETag/Last-Modified matches cached metadata."""
+    if not target.is_file() or target.stat().st_size == 0:
+        return False
+    meta = _read_meta(target)
+    if not meta or meta.get("url") != url:
+        return False
+    if not (meta.get("etag") or meta.get("last_modified")):
+        return False
+    headers = {"User-Agent": "BMWF/4.3 (conditional check)"}
+    if meta.get("etag"):
+        headers["If-None-Match"] = meta["etag"]
+    if meta.get("last_modified"):
+        headers["If-Modified-Since"] = meta["last_modified"]
+    req = urllib.request.Request(url, headers=headers, method="HEAD")
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            if resp.status == 304:
+                return True
+            r_etag = (resp.headers.get("ETag") or "").strip()
+            r_lm = (resp.headers.get("Last-Modified") or "").strip()
+            if r_etag and meta.get("etag") and r_etag == meta["etag"]:
+                return True
+            if r_lm and meta.get("last_modified") and r_lm == meta["last_modified"]:
+                return True
+            return False
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        return exc.code == 304
+    except OSError:
+        return False
+
+
 def fetch_map(url, target, maximum):
     """Resume only the same HTTP representation. Keep the last working map until success."""
     part = target.with_name(target.name + ".part")
@@ -130,6 +192,7 @@ def fetch_map(url, target, maximum):
                 raise ConnectionError(f"Получено {size} из {total} байт")
         check_pbf(part)
         part.replace(target)
+        _write_meta(target, url, response.headers)
         state.unlink(missing_ok=True)
 
     for attempt in range(1, ATTEMPTS + 1):
@@ -159,7 +222,7 @@ def fetch_map(url, target, maximum):
 
 def city_map(work, refresh):
     target = work / "moscow.osm.pbf"
-    if refresh or not target.exists():
+    if not target.exists() or (refresh and not remote_unchanged(CITY, target)):
         fetch_map(CITY, target, 512 * MIB)
     return target
 
@@ -265,7 +328,7 @@ def oblast_map(work, refresh, source=None):
     import shutil
     import subprocess
     target = work / "oblast.osm.pbf"
-    if source or refresh or not target.exists():
+    if source or not target.exists() or (refresh and not remote_unchanged(CENTRAL, target)):
         tool = shutil.which("osmium")
         if not tool:
             raise ValueError("Для --oblast нужен osmium-tool в PATH или готовый файл через --osm")
@@ -288,6 +351,9 @@ def oblast_map(work, refresh, source=None):
                 hint = "Проверьте исходный PBF." if source else "Для повторной загрузки используйте --refresh."
                 raise MapError(f"Не удалось извлечь регион. Проверьте место на диске. {hint}") from exc
             path.replace(target)
+            if not source and _meta_path(full).is_file():
+                _meta_path(target).write_text(_meta_path(full).read_text(encoding="utf-8"), encoding="utf-8")
         if not source:
             full.unlink(missing_ok=True)
+            _meta_path(full).unlink(missing_ok=True)
     return target
