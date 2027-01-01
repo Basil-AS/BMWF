@@ -64,7 +64,7 @@ try {
     await page.check('#return');
     await page.click('summary');
     await page.fill('#places input', 'Центр · 2');
-    await page.fill('#people .person:first-child label:last-child input', 'Сад · 8');
+    await page.fill('#people .person:first-child label:nth-child(2) input', 'Сад · 8');
     const exact = await search();
     assert.equal(exact.checked,1);
     assert.equal(exact.results[0].back[0].legs.at(-1).destination,'Сад');

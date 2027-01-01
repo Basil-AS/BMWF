@@ -9,11 +9,11 @@ import { join } from 'node:path';
 const cwd=mkdtempSync(join(tmpdir(),'bmwf-test-'));
 let browser, server;
 try {
-  for (const f of ['web','app.py','planner.py','network_data.py','region.py','streets.py'])
+  for (const f of ['web','app.py','planner.py','venues.py','network_data.py','region.py','streets.py'])
     cpSync(f,join(cwd,f),{recursive:true});
   const nodes = Array.from({length:85},(_,i)=>
     '<node id="'+(i+1)+'" lat="40.0300" lon="'+(9.998+i/1000).toFixed(4)+'" version="1">'+
-    (i===0?'<tag k="addr:street" v="Учебная улица"/><tag k="addr:housenumber" v="42"/>':'')+'</node>');
+    (i===0?'<tag k="addr:street" v="Учебная улица"/><tag k="addr:housenumber" v="42"/>':i===84?'<tag k="amenity" v="cafe"/><tag k="name" v="Учебное кафе"/><tag k="opening_hours" v="24/7"/>':'')+'</node>');
   const xml='<osm version="0.6">'+nodes.join('')+
     nodes.slice(1).map((_,i)=>'<way id="'+(i+1)+'" version="1"><nd ref="'+(i+1)+'"/><nd ref="'+(i+2)+'"/>'+
       '<tag k="highway" v="residential"/><tag k="name" v="Учебная улица"/></way>').join('')+'</osm>';
@@ -54,6 +54,19 @@ try {
   }
   await page.click('#reverse');
   await page.waitForSelector('#canvas canvas');
+  await page.click('#manual summary');
+  await page.selectOption('#category','coffee');
+  await page.check('#openOnly');
+  await page.check('#personal');
+  await page.fill('#duration','30');
+  const venues=page.waitForResponse(r=>r.url().endsWith('/search'));
+  await page.click('#submit');
+  const pick=(await (await venues).json()).results[0];
+  assert.equal(pick.venue.name,'Учебное кафе');
+  assert.equal(pick.opening,'open');
+  await page.waitForSelector('#answer:not([hidden])');
+  assert.match(await page.innerText('#winner'), /Учебное кафе/);
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth));
   await start.focus();
   await page.locator('#canvas').click({position:{x:130,y:125}});
   assert.match(await start.inputValue(),/^\d+\.\d+, /);

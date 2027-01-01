@@ -12,6 +12,8 @@ import time
 import urllib.parse
 import urllib.request
 
+import venues
+
 METRICS = ("balance", "minimax", "sum", "range", "together", "legacy_balance")
 BATCHES = (12, 24, 48)
 SMALL_POOL_LIMIT = 24
@@ -229,9 +231,9 @@ def status_label(status, checked, considered):
     return "Сервис недоступен"
 
 
-def calc_signature(people, fixed, time_str, arrive, back_str, limit, changes, walk):
+def calc_signature(people, fixed, time_str, arrive, back_str, limit, changes, walk, settings=None):
     payload = dict(
-        count=len(people),
+        count=len(people), settings=settings,
         people=[(p["origin"], p.get("back") or p["origin"]) for p in people],
         places=fixed,
         time=time_str,
@@ -262,6 +264,7 @@ def interleave_rankings(rankings):
 
 class Planner:
     def __init__(self, base, stops, zone, first, days, streets=False):
+        self.catalogue = None
         self.streets = streets
         self.base, self.stops, self.zone = base, stops, zone
         self.first, self.last = first, first + timedelta(days=days - 1)
@@ -291,37 +294,64 @@ class Planner:
         if not self.streets or not isinstance(q, str) or not 2 <= len(q.strip()) <= 180:
             raise ValueError()
         q = re.sub(r"(?i)\b(?:подъезд|под[.]|парадная)\s*№?\s*\d+|\b\d{6}\b", " ", q)
-        parts = [p.strip() for p in q.split(",") if p.strip() and
-                 p.strip().lower() not in ("москва", "московская область", "дом") and
+        parts = [re.sub(r"(?i)^(?:г\.|город\b)\s*", "", p.strip()) for p in q.split(",")
+                 if p.strip() and p.strip().lower() not in ("московская область", "дом") and
                  not re.search("(?i)округ|район ", p)]
-        q = re.sub(r"(?i)\b(?:ул\.|д\.|дом\b|территория\b)\s*", " ", " ".join(parts)).strip()
+        street_type = r"(?i)\b(?:улица|ул|проспект|пр-т|бульвар|шоссе|набережная|переулок|проезд|площадь|территория|аллея)\b"
+        city = ""
+        if len(parts) >= 2:
+            for part in (parts[-1], parts[0]):
+                if not re.search(street_type, part) and not re.search(r"\d", part) and (
+                        part.lower() == "москва" or any(re.search(street_type, x) for x in parts)
+                        or len(parts) >= 3):
+                    city = part
+                    parts.remove(part)
+                    break
+        def clean(value):
+            value = re.sub(r"(?i)\b(?:ул\.|д\.|дом\b|территория\b)\s*", " ", value)
+            value = re.sub(r"(?i)(\d)\s*(?:корпус|корп\.?|к)\s*(\d+)", r"\1 к\2", value)
+            value = re.sub(r"(?i)(\d)\s*(?:строение|стр\.?|с)\s*(\d+)", r"\1 с\2", value)
+            return " ".join(value.split())
+        q = clean(" ".join(parts))
         if len(q) < 2:
             return []
-        q = re.sub(r"(?i)(\d)\s*(?:корпус|корп\.?|к)\s*(\d+)", r"\1 к\2", q)
-        target = re.search(r"(?i)\b(\d+(?:/\d+)?(?:\s*[кс]\s*\d+|[а-я])?)\b(?!.*\d)", q)
-        rows = self.query("geocode", version="v1", text=q, language="ru", numResults=50 if target else 12)
-        def compact(s):
-            return s.lower().replace("ё", "е").replace(" ", "")
+        target = re.search(r"(?i)\b(\d+(?:/\d+)?(?:\s*[кс]\s*\d+|[а-я])?(?:\s*с\s*\d+)?)\b(?!.*\d)", q)
+        def compact(value):
+            return clean(value).lower().replace("ё", "е").replace(" ", "")
         def exact(r):
-            return bool(target and compact(target[1]) == compact(r.get("houseNumber", "")) and
-                        any(compact(word) in compact(r.get("street", "")) for word in q.split()
-                            if len(word) >= 3 and word.lower() not in ("улица", "проспект", "бульвар", "шоссе")))
-        if target and not any(map(exact, rows)):
-            addresses = self.query("geocode", version="v1", text=q, language="ru",
-                                   type="ADDRESS", numResults=80)
-            rows = [r for r in addresses if exact(r)] + rows
-        rows.sort(key=lambda r: not exact(r))
-        results = []
-        for r in rows:
+            if not target or compact(target[1]) != compact(r.get("houseNumber") or ""):
+                return False
+            words = venues.normal(re.sub(street_type, " ", q[:target.start()] + q[target.end():])).split()
+            return bool(words) and all(w in venues.normal(r.get("street") or "").split() for w in words)
+        def areas(row):
+            return list(dict.fromkeys(a["name"] for a in row.get("areas", []) if a.get("name")))
+        def matches(row):
+            return any(venues.normal(city) == venues.normal(re.sub(r"(?i)^(?:город |г\.\s*)", "", a))
+                       for a in areas(row))
+        rows = self.query("geocode", version="v1", text=(q + " " + city).strip(),
+                          language="ru", numResults=50 if target else 12)
+        if target and not any(exact(r) and (not city or matches(r)) for r in rows):
+            rows += self.query("geocode", version="v1", text=q, language="ru",
+                               type="ADDRESS", numResults=80)
+        def rank(r):
+            locality = 0 if not city or matches(r) else (1 if not areas(r) else 2)
+            return (not exact(r), locality)
+        results, seen = [], set()
+        for r in sorted(rows, key=rank):
             if r["type"] not in ("ADDRESS", "PLACE", "STOP"):
                 continue
-            areas = [a["name"] for a in r.get("areas", []) if a.get("default")]
             key = r["id"] if r["type"] == "STOP" else f'{r["lat"]:.7f},{r["lon"]:.7f}'
-            if r["type"] == "STOP" and key not in self.stops:
+            identity = (key, r["type"], r.get("houseNumber"), r["name"], tuple(areas(r)))
+            if identity in seen or (r["type"] == "STOP" and key not in self.stops):
                 continue
+            seen.add(identity)
+            uncertain = bool(city and not matches(r))
+            area = ", ".join(areas(r))
+            if uncertain:
+                area = (area + " · " if area else "") + "Проверьте населённый пункт"
             results.append(dict(id=key, name=r["name"], lat=r["lat"], lon=r["lon"],
-                                area=", ".join(areas), kind=r["type"],
-                                approximate=bool(target and not exact(r))))
+                                area=area, kind=r["type"], cityUnconfirmed=uncertain,
+                                approximate=bool((target and not exact(r)) or uncertain)))
         return results[:10]
 
     def position(self, key):
@@ -344,7 +374,7 @@ class Planner:
             seed = when - timedelta(minutes=limit) if arrive else when
             data = self.query("one-to-all", one=origin, time=seed.isoformat(), **params)
             times = {row["place"]["stopId"]: row["duration"] for row in data.get("all", [])
-                     if row["place"]["stopId"] in self.stops}
+                     if row["place"].get("stopId") in self.stops}
             if origin in self.stops:
                 times[origin] = 0
             return times
@@ -354,7 +384,7 @@ class Planner:
             data = self.query("one-to-all", one=dest, time=seed.isoformat(),
                               arriveBy="true", **params)
             times = {row["place"]["stopId"]: row["duration"] for row in data.get("all", [])
-                     if row["place"]["stopId"] in self.stops}
+                     if row["place"].get("stopId") in self.stops}
             if dest in self.stops:
                 times[dest] = 0
             return times
@@ -428,36 +458,39 @@ class Planner:
 
             ordered_common = interleave_rankings((by_max, zone_reps, by_sum, by_ret, by_spread))
 
-        small_mode = exhaustive or len(self.stops) <= SMALL_POOL_LIMIT
-        if small_mode:
-            used = set(ordered_common)
-            tail = sorted((s for s in self.stops if s not in used),
-                          key=lambda s: (distance(s), s))
-            return ordered_common + tail
-
-        if len(ordered_common) >= BATCHES[0]:
-            return ordered_common
-
+        # Keep a complete, resumable tail even if the preliminary scan misses a stop.
         used = set(ordered_common)
-        reserve = sorted((s for s in self.stops if s not in used),
-                         key=lambda s: (distance(s), s))
-        needed = max(0, BATCHES[0] - len(ordered_common))
-        return ordered_common + reserve[:needed]
+        tail = sorted((s for s in self.stops if s not in used), key=lambda s: (distance(s), s))
+        candidates = ordered_common + tail
+        if not self.streets:
+            return candidates
+        # Street searches verify the same pin regardless of dataset/stop identifier.
+        unique = {}
+        for sid in candidates:
+            pos = self.stops[sid]
+            unique.setdefault((round(pos["lat"], 7), round(pos["lon"], 7)), sid)
+        return list(unique.values())
 
-    def verify_batch(self, batch, origins, destinations, when, back, arrive, changes, limit, walk, params):
-        """Stage 2 helper: verify exact itineraries for a batch of candidate places."""
+    def verify_batch(self, batch, origins, destinations, when, back, arrive, changes, limit, walk, params,
+                     settings, places, failures):
+        """Verify actual outbound and return journeys for the same access point."""
+        ready, deadlines = settings["ready"], settings["deadlines"]
+        duration = settings["duration"] * 60
+        entry, exit_time = settings["entry"] * 60, settings["exit"] * 60
+        flexible = back is None and all(deadlines)
+        def pin(key):
+            if key in places:
+                return places[key]["point"]
+            if not self.streets:
+                return key
+            p = self.position(key)
+            return f'{p["lat"]:.7f},{p["lon"]:.7f}'
+
         def trip(key):
             a, b, dt, reverse = key
             t = int(dt.timestamp())
             if a == b:
                 return dict(cost=0, start=t, end=t, changes=0, legs=[])
-            if self.streets:
-                def pin(k):
-                    p = self.position(k)
-                    return f'{p["lat"]:.7f},{p["lon"]:.7f}'
-                a, b = pin(a), pin(b)
-                if a == b:
-                    return dict(cost=0, start=t, end=t, changes=0, legs=[])
             direct = dict(maxDirectTime=walk * 60) if self.streets else {}
             data = self.query("plan", **direct, fromPlace=a, toPlace=b, time=dt.isoformat(),
                               arriveBy=str(reverse).lower(), numItineraries=3, **params)
@@ -468,56 +501,109 @@ class Planner:
             return best_trip(options, t, reverse, changes, limit, walk)
 
         def keys(place):
-            outbound = [(o, place, when, arrive) for o in origins]
-            inbound = [(place, d, back, False) for d in destinations] if back else []
+            outbound = [(pin(o), pin(place), when - timedelta(seconds=entry) if arrive
+                         else max(when, ready[i] or when), arrive) for i, o in enumerate(origins)]
+            inbound = [(pin(place), pin(d), back or deadlines[i], flexible)
+                       for i, d in enumerate(destinations)] if back or flexible else []
             return outbound + inbound
 
-        pairs = list(dict.fromkeys(k for p in batch for k in keys(p)))
+        requests = {p: keys(p) for p in batch}
+        pairs = list(dict.fromkeys(k for legs in requests.values() for k in legs))
         routes = dict(zip(pairs, self._map(trip, pairs)))
-
         n = len(origins)
-        back_ts = int(back.timestamp()) if back else None
         verified = []
         for place in batch:
-            legs = [routes[k] for k in keys(place)]
+            legs = [routes[k] for k in requests[place]]
+            def reject(reason, person=None, seconds=None):
+                if len(failures) < 64:
+                    failures.append(dict(place=place, reason=reason, person=person, seconds=seconds,
+                                         name=places.get(place, self.stops.get(place, {})).get("name")))
             if None in legs:
+                missing = legs.index(None)
+                reject("return" if missing >= n else "out", missing % n)
                 continue
-            outbound = legs[:n]
-            if back_ts is not None and max(r["end"] for r in outbound) >= back_ts:
+            outbound, returns = legs[:n], legs[n:]
+            late = next((i for i, r in enumerate(outbound) if ready[i] and r["start"] < ready[i].timestamp()), None)
+            if late is not None:
+                reject("ready", late, int(ready[late].timestamp()) - outbound[late]["start"])
                 continue
-            returns = legs[n:]
-            costs = [r["cost"] + (returns[i]["cost"] if back_ts is not None else 0)
-                     for i, r in enumerate(outbound)]
             gather = max(r["end"] for r in outbound)
-            wait_gap = gather - min(r["end"] for r in outbound)
-            transfers = (sum(r["changes"] for r in outbound)
-                         + sum(r["changes"] for r in returns))
-            together = max(0, back_ts - gather) if back_ts is not None else None
-            verified.append(dict(
-                place=place,
-                out=outbound,
-                back=returns,
-                costs=costs,
-                maximum=max(costs),
-                spread=max(costs) - min(costs),
-                total=sum(costs),
-                transfers=transfers,
-                gather=gather,
-                waitGap=wait_gap,
-                together=together,
-            ))
+            start = int(when.timestamp()) if arrive and (duration or entry or places or flexible) else gather + entry
+            end = int(back.timestamp()) - exit_time if back else None
+            if flexible:
+                end = min(r["start"] for r in returns) - exit_time
+                # Recheck each direction from the common exit, not from the home deadline.
+                departure = datetime.fromtimestamp(end + exit_time, self.zone)
+                actual = [(pin(place), pin(d), departure, False) for d in destinations]
+                missing = list(dict.fromkeys(k for k in actual if k not in routes))
+                routes.update(zip(missing, self._map(trip, missing)))
+                returns = [routes[k] for k in actual]
+                if None in returns:
+                    reject("return", returns.index(None))
+                    continue
+            late = next((i for i, r in enumerate(returns) if deadlines[i] and r["end"] > deadlines[i].timestamp()), None)
+            if late is not None:
+                reject("deadline", late, returns[late]["end"] - int(deadlines[late].timestamp()))
+                continue
+            if end is not None and end - start < max(1, duration):
+                reject("short", seconds=max(1, duration) - (end - start))
+                continue
+            venue = places.get(place)
+            extra = {}
+            if venue:
+                state = venues.availability(venue, start, end if end is not None else start + duration, self.zone)
+                if state == "closed" or (state == "unknown" and settings["strict"]):
+                    reject(state)
+                    continue
+                extra = dict(venue=venue, category=venue["category"], verified=state == "open",
+                             opening=state, activityDuration=end-start if end is not None else duration)
+            costs = [r["cost"] + (returns[i]["cost"] if returns else 0)
+                     for i, r in enumerate(outbound)]
+            verified.append(dict(place=place, out=outbound, back=returns, costs=costs,
+                                 maximum=max(costs), spread=max(costs)-min(costs), total=sum(costs),
+                                 transfers=sum(r["changes"] for r in outbound+returns),
+                                 gather=gather, waitGap=gather-min(r["end"] for r in outbound),
+                                 meetingStart=start, meetingEnd=end if end is not None else start+duration,
+                                 together=end-start if end is not None else None, **extra))
         return verified
 
+    def group_nearby(self, ranked):
+        """Only group if a short actual walking link is found. Keep every alternative."""
+        leaders = []
+        for row in ranked[:24]:
+            point = row.get("venue") or self.position(row["place"])
+            for leader, other in leaders:
+                dx = (point["lon"]-other["lon"])*cos(radians(point["lat"]))
+                if 111200 * dist((point["lat"], dx), (other["lat"], 0)) > 400:
+                    continue
+                a, b = (f'{p["lat"]:.7f},{p["lon"]:.7f}' for p in (point, other))
+                connected = a == b
+                if not connected:
+                    try:
+                        data = self.query("plan", fromPlace=a, toPlace=b, transitModes="",
+                                          directModes="WALK", maxDirectTime=420, maxMatchingDistance=40)
+                        connected = any(t.get("legs") and all(l["mode"] == "WALK" for l in t["legs"])
+                                        and sum(l.get("distance", 401) for l in t["legs"]) <= 400
+                                        for t in data.get("direct", []))
+                    except RoutingError:
+                        continue
+                if connected:
+                    row["near"] = leader
+                    break
+            else:
+                if len(leaders) < 3:
+                    leaders.append((row["place"], point))
+
     def _next_step_targets(self, total, offset, fixed, exhaustive, max_candidates):
-        if max_candidates is not None:
+        if max_candidates is not None and max_candidates > offset:
             return [min(total, max_candidates)]
-        if exhaustive or fixed or len(self.stops) <= SMALL_POOL_LIMIT:
+        if exhaustive or fixed or total <= SMALL_POOL_LIMIT:
             return [total]
         if offset > 0:
-            ladder = (*BATCHES, 96, 192, total)
+            ladder = (*BATCHES, 96, 192, offset + 48)
             nxt = next((b for b in ladder if b > offset), total)
             return [min(total, nxt)]
-        return [min(total, b) for b in BATCHES if b <= total] or [total]
+        return sorted({min(total, b) for b in BATCHES})
 
     def search(self, body):
         started = time.monotonic()
@@ -525,6 +611,11 @@ class Planner:
         limit, changes = body["minutes"], body["changes"]
         metric, arrive = body["metric"], body["arrive"]
         fixed = list(dict.fromkeys(body.get("places", [])))
+        kind = body.get("category") or ""
+        if kind and (fixed or not self.catalogue or not self.streets):
+            raise ValueError("Каталог недоступен")
+        if type(body.get("diagnose", False)) is not bool:
+            raise ValueError()
         delta = body.get("delta", DEFAULT_DELTA)
         max_candidates = body.get("maxCandidates")
         exhaustive = body.get("exhaustive", False)
@@ -536,7 +627,7 @@ class Planner:
         if self.streets and (type(walk) is not int or not 3 <= walk <= 30):
             raise ValueError()
         if not (isinstance(people, list) and (2 <= len(people) <= 6 or
-                (self.streets and len(people) == 1 and fixed)) and
+                (self.streets and len(people) == 1 and (fixed or kind))) and
                 type(limit) is int and 10 <= limit <= 120 and type(changes) is int and
                 0 <= changes <= 4 and type(arrive) is bool and
                 metric in METRICS and len(fixed) <= MAX_MANUAL_PLACES and
@@ -558,7 +649,27 @@ class Planner:
         if back and back.timestamp() <= when.timestamp():
             raise ValueError("Возвращение должно быть позже времени встречи или выезда.")
 
-        sig = calc_signature(people, fixed, body["time"], arrive, body.get("backTime"), limit, changes, walk)
+        ready = [parse_local(p["readyAt"], self.zone) if p.get("readyAt") else None for p in people]
+        deadlines = [parse_local(p["homeBy"], self.zone) if p.get("homeBy") else None for p in people]
+        if any(t and not self.first <= t.date() <= self.last for t in ready + deadlines):
+            raise ValueError()
+        if not back and any(deadlines) and not all(deadlines):
+            raise ValueError("Нужен срок для каждого")
+        if any(t and t <= (back or when) for t in deadlines):
+            raise ValueError()
+        if any(t and t > when for t in ready) and arrive:
+            raise ValueError()
+        settings = {k: body.get(k, 0) for k in ("entry", "exit", "duration")}
+        if any(type(v) is not int or not 0 <= v <= (1440 if k == "duration" else 60)
+               for k, v in settings.items()):
+            raise ValueError()
+        settings.update(strict=body.get("openOnly", False), category=kind, text=body.get("venueText", ""),
+                        exhaustive=exhaustive, metric=metric, delta=delta,
+                        windows=[(p.get("readyAt"), p.get("homeBy")) for p in people])
+        if type(settings["strict"]) is not bool:
+            raise ValueError()
+        sig = calc_signature(people, fixed, body["time"], arrive, body.get("backTime"), limit, changes, walk, settings)
+        settings.update(ready=ready, deadlines=deadlines)
         if continue_from is not None and continue_from != sig:
             raise ValueError("Фильтры или состав участников изменились. Запустите расчёт заново.")
 
@@ -571,14 +682,24 @@ class Planner:
         if continue_from is not None:
             with self._lock:
                 snap = self._snapshots.get(sig)
+                if snap is None:
+                    raise ValueError("Поиск устарел")
 
         if snap is not None:
             pool = list(snap["pool"])
             offset = snap["checked"]
             verified = list(snap["verified"])
+            failures, places = list(snap["failures"]), snap["places"]
         else:
             pool = self.generate_candidates(origins, destinations, fixed, when, back,
                                             arrive, limit, params, exhaustive)
+            failures, places = [], {}
+            if kind:
+                anchors = [self.position(s) for s in pool[:48]]
+                if not anchors:
+                    anchors = [self.position(s) for s in origins]
+                places = venues.lookup(self.catalogue, kind, settings["text"], anchors)
+                pool = list(places)
             offset = 0
             verified = []
 
@@ -605,36 +726,51 @@ class Planner:
 
         targets = self._next_step_targets(considered, offset, bool(fixed), exhaustive, max_candidates)
         checked = offset
-        for idx, target in enumerate(targets):
-            if target <= checked:
-                continue
-            # Always execute at least the first requested batch before checking the time budget.
-            if idx > 0 and (time.monotonic() - started) >= budget_sec:
+        for target in targets:
+            while checked < target and (checked == offset or time.monotonic()-started < budget_sec):
+                batch = pool[checked:min(target, checked + 12)]
+                verified.extend(self.verify_batch(batch, origins, destinations, when, back, arrive,
+                                                  changes, limit, walk, params, settings, places, failures))
+                checked += len(batch)
+            if checked < target:
                 break
-            batch = pool[checked:target]
-            verified.extend(self.verify_batch(batch, origins, destinations, when, back,
-                                              arrive, changes, limit, walk, params))
-            checked = target
-            # Stop expanding adaptive batches once we have enough non-dominated options.
             if len(targets) > 1 and len(verified) >= MIN_FEASIBLE:
-                ranked_probe, _ = rank_candidates(verified, "balance", delta=delta, show_all=False)
-                if len(ranked_probe) >= MIN_FEASIBLE:
+                probe, _ = rank_candidates(verified, "balance", delta=delta)
+                if len(probe) >= MIN_FEASIBLE:
                     break
 
+        suggestion = None
+        if self.streets and body.get("diagnose") and walk < 30 and time.monotonic()-started < budget_sec:
+            near = next((f for f in failures if f["reason"] == "return"), None)
+            if near:
+                for step in range(walk + 1, min(30, walk + 5) + 1):
+                    if time.monotonic()-started >= budget_sec:
+                        break
+                    larger = dict(params, maxPreTransitTime=step*60, maxPostTransitTime=step*60)
+                    retry = self.verify_batch([near["place"]], origins, destinations, when, back, arrive,
+                                              changes, limit, step, larger, settings, places, [])
+                    if retry:
+                        suggestion = dict(walk=step, extra=step-walk, place=near["place"],
+                                          name=near["name"], person=near["person"])
+                        break
+
         with self._lock:
-            self._snapshots[sig] = dict(pool=pool, checked=checked, verified=list(verified))
+            self._snapshots[sig] = dict(pool=pool, checked=checked, verified=list(verified),
+                                        failures=failures, places=places)
             self._snapshots.move_to_end(sig)
             while len(self._snapshots) > MAX_SNAPSHOTS:
                 self._snapshots.popitem(last=False)
 
         ranked, excluded = rank_candidates(verified, metric, delta=delta, show_all=show_all)
+        if self.streets and not fixed:
+            self.group_nearby(ranked)
         rejected = checked - len(verified)
         status = "exhaustive" if checked >= considered else "partial"
         min_max = min((r["maximum"] for r in verified if not r.get("dominated")),
                       default=min((r["maximum"] for r in verified), default=None))
         elapsed_ms = int((time.monotonic() - started) * 1000)
         return dict(
-            results=ranked,
+            results=ranked, failures=failures[:12], suggestion=suggestion,
             dominated=excluded,
             considered=considered,
             checked=checked,

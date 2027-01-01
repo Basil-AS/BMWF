@@ -5,7 +5,7 @@ version=$(cat VERSION)
 mkdir -p dist
 archive="BMWF-v$version.zip"
 git archive --format=zip --prefix="BMWF-v$version/" -o "dist/$archive" HEAD -- \
-  app.py planner.py network_data.py region.py streets.py web FairMeetingPoint_Yandex.html LICENSE VERSION CHANGELOG.md START.md
+  app.py planner.py venues.py network_data.py region.py streets.py web FairMeetingPoint_Yandex.html LICENSE VERSION CHANGELOG.md START.md
 unzip -tq "dist/$archive"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
