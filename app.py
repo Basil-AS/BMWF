@@ -100,6 +100,12 @@ def router(binary, feed, work, first, street=None):
     (work / "config.yml").write_text(config, encoding="utf-8")
     if manifest_matches(work, feed_sha, osm_sha, first):
         print("Использую готовую базу MOTIS (импорт пропущен)…", flush=True)
+        data_cfg = work / "data" / "config.yml"
+        if data_cfg.is_file():
+            import re as _re
+            dc = data_cfg.read_text(encoding="utf-8")
+            dc = _re.sub(r"(?m)^(\s*port:\s*)\d+", lambda m: m.group(1) + str(port), dc, count=1)
+            data_cfg.write_text(dc, encoding="utf-8")
     else:
         print("Подготовка расписания…", flush=True)
         with (work / "import.log").open("w", encoding="utf-8") as log:
