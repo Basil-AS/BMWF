@@ -384,7 +384,8 @@ def main():
                 last=str(planner.last),
                 date=str(min(today + timedelta(days=1), planner.last)),
             )
-            print(f"BMWF {APP_VERSION} • http://{args.bind}:{server.server_port} • Ctrl+C для выхода", flush=True)
+            host_label = "localhost" if args.bind == LOCAL else args.bind
+            print(f"BMWF • http://{host_label}:{server.server_port} • Ctrl+C для выхода", flush=True)
             server.serve_forever()
 
 
