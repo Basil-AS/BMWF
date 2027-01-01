@@ -16,7 +16,7 @@ import time
 import urllib.request
 
 from network_data import VERSION, SNAPSHOT, MOSCOW_SHA, catalog, demo, digest, download, install
-from region import regional_feed, leaflet, city_map, oblast_map
+from region import MapError, regional_feed, leaflet, city_map, oblast_map
 from planner import Planner, RoutingError
 
 ROOT = Path(__file__).resolve().parent
@@ -146,11 +146,17 @@ def main():
     group.add_argument("--archive", action="store_true", help="Архивный mdb-3226")
     group.add_argument("--moscow", action="store_true", help="Москва, оценочный GTFS и карта")
     group.add_argument("--oblast", action="store_true", help="Москва и область, требуется osmium-tool")
-    parser.add_argument("--osm", type=Path, help="Свой регион OSM PBF")
+    maps = parser.add_mutually_exclusive_group()
+    maps.add_argument("--central-pbf", type=Path, help="Локальный файл ЦФО для обрезки с --oblast")
+    maps.add_argument("--osm", type=Path, help="Свой регион OSM PBF")
     parser.add_argument("--refresh", action="store_true", help="Обновить выгрузку и карту")
     parser.add_argument("--motis", type=Path, help=f"Свой бинарный файл MOTIS {VERSION}")
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
+    if args.central_pbf and not args.oblast:
+        parser.error("--central-pbf используется вместе с --oblast")
+    if args.central_pbf and not args.central_pbf.is_file():
+        parser.error("Не найден локальный файл ЦФО")
     work = ROOT / ".bmwf"
     work.mkdir(exist_ok=True, mode=0o700)
     with ThreadingHTTPServer((LOCAL, args.port), Handler) as server:
@@ -164,7 +170,12 @@ def main():
         elif args.moscow or args.oblast:
             feed, dates = regional_feed(work, args.refresh)
             source = "bustime"
-            street = street or (oblast_map if args.oblast else city_map)(work, args.refresh)
+            if not street:
+                if args.oblast:
+                    full = args.central_pbf.resolve() if args.central_pbf else None
+                    street = oblast_map(work, args.refresh, full)
+                else:
+                    street = city_map(work, args.refresh)
         elif args.archive:
             feed, source = download(SNAPSHOT, work / "mdb-3226.zip", MOSCOW_SHA), "moscow"
         else:
@@ -203,5 +214,7 @@ if __name__ == "__main__":
         main()
     except KeyboardInterrupt:
         pass
+    except MapError as error:
+        raise SystemExit(f"Ошибка карты: {error}") from error
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         raise SystemExit(f"Ошибка запуска: {error}. Проверьте GTFS и .bmwf/import.log.") from error

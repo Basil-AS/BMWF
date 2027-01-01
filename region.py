@@ -1,12 +1,16 @@
 """Local Moscow routing assets. No timetable or street data is redistributed."""
 import csv
 from datetime import datetime
+import http.client
 import io
 import json
 from pathlib import Path
 import re
 import tarfile
 import tempfile
+import time
+import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 
@@ -26,23 +30,137 @@ def leaflet(work):
             (work / Path(name).name).write_bytes(tar.extractfile("package/" + name).read())
 
 
+CENTRAL = "https://download.geofabrik.de/russia/central-fed-district-latest.osm.pbf"
+MIB = 1024**2
+ATTEMPTS = 5
+
+
+class MapError(RuntimeError):
+    """The map could not be downloaded or verified."""
+
+
+def validator(headers):
+    tag = headers.get("ETag", "")
+    if tag.startswith('"') and tag.endswith('"'):
+        return tag
+    return headers.get("Last-Modified", "")
+
+
+def check_pbf(path):
+    with path.open("rb") as stream:
+        if b"OSMHeader" not in stream.read(128):
+            raise MapError("Получен файл другого формата. Нужна карта .osm.pbf.")
+
+
+def fetch_map(url, target, maximum):
+    """Resume only the same HTTP representation. Keep the last working map until success."""
+    part = target.with_name(target.name + ".part")
+    state = target.with_name(target.name + ".part.json")
+
+    def reset():
+        state.unlink(missing_ok=True)
+        part.unlink(missing_ok=True)
+
+    def transfer():
+        offset, prior = 0, {}
+        if part.exists() and state.exists():
+            try:
+                prior = json.loads(state.read_text(encoding="utf-8"))
+            except ValueError:
+                prior = {}
+            if isinstance(prior, dict) and prior.get("url") == url and prior.get("validator"):
+                offset = part.stat().st_size
+                if offset > maximum:
+                    offset = 0
+        headers = {"Accept-Encoding": "identity", "User-Agent": "BMWF/4.2 (OSM regional map)"}
+        if offset:
+            headers.update({"Range": f"bytes={offset}-", "If-Range": prior["validator"]})
+            print(f"Запрашиваю продолжение с {offset/MIB:.1f} МиБ…", flush=True)
+        else:
+            print(f"Соединение с {urllib.parse.urlsplit(url).hostname}…", flush=True)
+        request = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(request, timeout=60) as response:
+            if response.headers.get("Content-Encoding", "identity").lower() != "identity":
+                raise MapError("Неожиданное кодирование файла карты.")
+            token = validator(response.headers)
+            length = response.headers.get("Content-Length")
+            length = int(length) if length and length.isdecimal() else None
+            if response.status == 206:
+                match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", response.headers.get("Content-Range", ""))
+                if not match or not offset:
+                    reset()
+                    raise ConnectionError("Некорректный диапазон ответа")
+                start, end, total = map(int, match.groups())
+                if (start != offset or end < start or end >= total or
+                        (length is not None and end-start+1 != length) or
+                        (prior.get("size") is not None and total != prior["size"]) or
+                        (token and token != prior["validator"])):
+                    reset()
+                    raise ConnectionError("Версия или размер карты изменились")
+                expected_end = end + 1
+            elif response.status == 200:
+                if offset:
+                    print("Сервер вернул полную карту. Загрузка с начала.", flush=True)
+                offset, total, expected_end = 0, length, length
+                reset()
+                state.write_text(json.dumps(dict(url=url, validator=token, size=total)), encoding="utf-8")
+            else:
+                raise MapError(f"Неожиданный ответ сервера карты HTTP {response.status}.")
+            if total is not None and not 0 < total <= maximum:
+                reset()
+                raise MapError("Недопустимый размер карты.")
+            if total is None and not response.chunked:
+                raise MapError("Сервер не сообщил размер карты и границы передачи.")
+            since = time.monotonic()
+            last = since - 5
+            size = offset
+            with part.open("ab" if offset else "wb") as out:
+                while data := response.read1(256 * 1024):
+                    size += len(data)
+                    if size > maximum or (expected_end is not None and size > expected_end):
+                        raise MapError("Размер загрузки превысил ожидаемый.")
+                    out.write(data)
+                    now = time.monotonic()
+                    if now-last >= 3 or size == total:
+                        suffix = f" из {total/MIB:.1f} МиБ ({100*size/total:.1f}%)" if total else " МиБ"
+                        speed = (size-offset)/MIB/max(now-since, 0.1)
+                        print(f"Карта · {size/MIB:.1f}{suffix} · {speed:.1f} МиБ/с", flush=True)
+                        last = now
+            if total is not None and size != total:
+                raise ConnectionError(f"Получено {size} из {total} байт")
+        check_pbf(part)
+        part.replace(target)
+        state.unlink(missing_ok=True)
+
+    for attempt in range(1, ATTEMPTS + 1):
+        try:
+            transfer()
+            return target
+        except MapError:
+            reset()
+            raise
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, ConnectionError) as exc:
+            if isinstance(exc, urllib.error.HTTPError):
+                exc.close()
+                if exc.code == 416:
+                    reset()
+                elif exc.code not in (408, 429, 500, 502, 503, 504):
+                    raise MapError(f"Загрузка карты отклонена (HTTP {exc.code}). "
+                                   "Проверьте доступ к источнику или задайте --osm.") from exc
+            reason = "нет данных в течение 60 с" if isinstance(exc, TimeoutError) else str(exc)
+            if attempt == ATTEMPTS:
+                raise MapError(f"Не удалось загрузить карту за {ATTEMPTS} попыток ({reason}). "
+                               "Запустите ту же команду для продолжения или задайте --osm с готовой картой.") from exc
+            delay = 2 ** attempt
+            print(f"Загрузка карты прервалась ({reason}). Повтор {attempt+1}/{ATTEMPTS} через {delay} с.",
+                  flush=True)
+            time.sleep(delay)
+
+
 def city_map(work, refresh):
     target = work / "moscow.osm.pbf"
     if refresh or not target.exists():
-        print("Загрузка карты OpenStreetMap…", flush=True)
-        with tempfile.TemporaryDirectory(dir=work) as tmp:
-            path = Path(tmp) / target.name
-            with urllib.request.urlopen(CITY, timeout=120) as src, path.open("wb") as out:
-                while chunk := src.read(1024 * 1024):
-                    out.write(chunk)
-                    if out.tell() > 512 * 1024**2:
-                        raise ValueError("Слишком большой файл карты")
-                if src.headers.get("Content-Length") and int(src.headers["Content-Length"]) != out.tell():
-                    raise ValueError("Неполная загрузка карты")
-            with path.open("rb") as f:
-                if b"OSMHeader" not in f.read(128):
-                    raise ValueError("Ожидалась карта OSM PBF")
-            path.replace(target)
+        fetch_map(CITY, target, 512 * MIB)
     return target
 
 
@@ -143,22 +261,33 @@ def regional_feed(work, refresh):
                   for k in ("feed_start_date", "feed_end_date")]
 
 
-def oblast_map(work, refresh):
+def oblast_map(work, refresh, source=None):
     import shutil
     import subprocess
     target = work / "oblast.osm.pbf"
-    if refresh or not target.exists():
+    if source or refresh or not target.exists():
         tool = shutil.which("osmium")
         if not tool:
             raise ValueError("Для --oblast нужен osmium-tool в PATH или готовый файл через --osm")
-        print("Загрузка данных ЦФО и извлечение карты региона…", flush=True)
+        full = source or work / "geofabrik-download.osm.pbf"
+        if source:
+            if source.resolve() == target.resolve():
+                raise MapError("Для готовой карты области используйте --osm.")
+        elif refresh or not full.exists():
+            print("Загрузка карты ЦФО…", flush=True)
+            fetch_map(CENTRAL, full, 4096 * MIB)
+        check_pbf(full)
+        print("Извлечение Москвы и области через osmium…", flush=True)
         with tempfile.TemporaryDirectory(dir=work) as tmp:
-            full = Path(tmp) / "central.osm.pbf"
-            url = "https://download.geofabrik.de/russia/central-fed-district-latest.osm.pbf"
-            with urllib.request.urlopen(url, timeout=180) as src, full.open("wb") as out:
-                shutil.copyfileobj(src, out)
             path = Path(tmp) / target.name
-            subprocess.run([tool, "extract", "-b", "35.1,54.2,40.3,57.0", full,
-                            "-o", path, "-s", "complete_ways"], check=True)
+            try:
+                subprocess.run([tool, "extract", "-b", "35.1,54.2,40.3,57.0", full,
+                                "-o", path, "-s", "complete_ways"], check=True)
+                check_pbf(path)
+            except (subprocess.CalledProcessError, MapError) as exc:
+                hint = "Проверьте исходный PBF." if source else "Для повторной загрузки используйте --refresh."
+                raise MapError(f"Не удалось извлечь регион. Проверьте место на диске. {hint}") from exc
             path.replace(target)
+        if not source:
+            full.unlink(missing_ok=True)
     return target
