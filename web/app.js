@@ -33,7 +33,9 @@ const letter = i => 'АБВГДЕ'[i];
 const mark = i => el('span', letter(i), 'mark c' + i);
 const stops = new Map(), labels = new Map();
 let network, dtParts, counter = 0, calcVersion = 0, activeAbort = null, showingAll = false;
-let atlas, showNearby = false;
+const personName = p => p.name || letter(p.index);
+const pinned = new Set();
+let atlas, showNearby = false, onlyPinned = false;
 
 function euroDate(iso) {
   const m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
@@ -172,14 +174,16 @@ function address(label,input,title) {
   wrap.append(label,suggestions);
   input.placeholder='Улица и дом, место или координаты';
   let timer, version=0;
+  input.cancelHints = () => { version++; clearTimeout(timer); suggestions.replaceChildren(); };
   input.onfocus=()=>{
+    if (input.closest('dialog')) return;
     input.select();
     const row=input.closest('.person');
     atlas?.select(input,(row?.querySelector('.mark')?.textContent || '')+' '+title);
   };
   input.onchange=()=>{
     const point=coordinates(input.value);
-    if (point) atlas?.preview(point);
+    if (point && !input.closest('dialog')) atlas?.preview(point);
   };
   input.oninput=()=>{
     const q=input.value.trim(), id=++version;
@@ -208,7 +212,8 @@ function address(label,input,title) {
             input.setCustomValidity('');
             if (!stops.has(p.id)) stops.set(p.id,p);
             suggestions.replaceChildren();
-            invalidate(); atlas?.preview(p);
+            input.dispatchEvent(new Event('picked'));
+            if (!input.closest('dialog')) { invalidate(); atlas?.preview(p); }
           };
           suggestions.append(btn);
         }
@@ -230,7 +235,8 @@ function invalidate() {
   calcVersion++;
   activeAbort?.abort();
   activeAbort = null;
-  showingAll = showNearby = false;
+  showingAll = showNearby = onlyPinned = false;
+  pinned.clear();
   $('diagnostics').hidden = $('cancel').hidden = true;
   atlas?.clear();
   $('answer').hidden = true;
@@ -289,16 +295,18 @@ function controls() {
     row.querySelector('.mark').replaceWith(mark(i));
     const on = row.querySelector('input').checked;
     row.querySelector('input').ariaLabel = 'Участник ' + letter(i);
-    const [origin,back] = row.querySelectorAll('label');
+    const origin = row.querySelector('.origin'), back = row.querySelector('.back');
     origin.querySelector('input').disabled = !on;
     back.hidden = !($('return').checked || $('personal').checked) || !on;
     const limits = row.querySelector('.limits');
     limits.hidden = !$('personal').checked || !on;
     for (const ctrl of limits.querySelectorAll('input,button')) ctrl.disabled = limits.hidden;
     back.querySelector('input').disabled = back.hidden;
-    if (network.streets) {
-      back.parentElement.hidden = back.hidden;
-      if (!on) origin.nextElementSibling.replaceChildren();
+    origin.nextElementSibling.hidden = !on;
+    back.nextElementSibling.hidden = back.hidden;
+    row.querySelector('.nickname').disabled = row.querySelector('.openBook').disabled = !on;
+    for (const box of [origin,back]) {
+      if (box.querySelector('input').disabled) box.querySelector('input').cancelHints?.();
     }
     row.lastChild.disabled = $('people').childElementCount <= (network.streets ? 1 : 2);
   });
@@ -327,9 +335,13 @@ function addRow(person, id) {
     on.checked = true;
     on.addEventListener('change', controls);
     row.append(on, mark(0));
-    const back = field('Куда обратно · пусто для исходной', null);
+    fields.firstChild.classList.add('origin');
+    const back = field('Куда обратно', null);
+    back.classList.add('back');
+    back.querySelector('input').placeholder = 'По умолчанию к старту';
     back.querySelector('input').required = false;
     fields.append(back);
+    contactHeader(row, fields);
     const limits = el('div', undefined, 'limits');
     for (const [key, title] of [['readyAt','Свободен с'],['homeBy','Дома не позже']]) {
       const label = el('label',title);
@@ -393,30 +405,48 @@ function diagram(row, group) {
 function formatTradeoff(row, group, metric) {
   if (row.equalityExtra) {
     return 'Доплата за равенство: ' +
-      row.equalityExtra.map((s, k) => letter(group[k].index) + ' ' + signedMinutes(s)).join(' · ');
+      row.equalityExtra.map((s, k) => personName(group[k]) + ' ' + signedMinutes(s)).join(' · ');
   }
   if (metric === 'range' && row.equalityTradeoff) {
     return 'Цена выравнивания: ' +
-      row.equalityTradeoff.map((s, k) => letter(group[k].index) + ' ' + signedMinutes(s)).join(' · ');
+      row.equalityTradeoff.map((s, k) => personName(group[k]) + ' ' + signedMinutes(s)).join(' · ');
   }
   return '';
 }
 
-function render(data, group, index) {
+function render(data, group, index, keep) {
   const ordered = showingAll && data.dominated?.length
     ? [...data.results, ...data.dominated]
     : data.results;
-  const visible = showNearby ? ordered : ordered.filter(r=>!r.near);
+  const all = [...data.results,...(data.dominated || [])];
+  const visible = onlyPinned ? all.filter(r=>pinned.has(r.place))
+    : showNearby ? ordered : ordered.filter(r=>!r.near);
   const nearCount = ordered.filter(r=>r.near).length;
-  $('nearby').hidden = !nearCount;
+  $('nearby').hidden = onlyPinned || !nearCount;
   $('nearby').textContent = showNearby ? 'Скрыть соседние' : 'Соседние места (+'+nearCount+')';
-  $('nearby').onclick = () => { showNearby = !showNearby; render(data,group,0); };
-  const safeIndex = Math.min(index, visible.length - 1);
+  $('nearby').onclick = () => { showNearby = !showNearby; render(data,group,0,row); };
+  const safeIndex = keep && visible.includes(keep) ? visible.indexOf(keep) : Math.min(index,visible.length-1);
   const row = visible[safeIndex];
+  $('position').textContent = (safeIndex+1)+' из '+visible.length;
+  $('prev').disabled = !safeIndex;
+  $('next').disabled = safeIndex === visible.length-1;
+  $('prev').onclick = () => render(data,group,safeIndex-1);
+  $('next').onclick = () => render(data,group,safeIndex+1);
+  $('shortlist').hidden = !pinned.size;
+  $('shortlist').textContent = onlyPinned ? 'Все варианты' : 'Избранное · '+pinned.size;
+  $('shortlist').setAttribute('aria-pressed',String(onlyPinned));
+  $('shortlist').onclick = () => { onlyPinned = !onlyPinned; render(data,group,0,row); };
+  $('pin').textContent = pinned.has(row.place) ? '★ Убрать из избранного' : '☆ В избранное';
+  $('pin').onclick = () => {
+    if (pinned.has(row.place)) pinned.delete(row.place);
+    else pinned.add(row.place);
+    if (!pinned.size) onlyPinned = false;
+    render(data,group,safeIndex,row);
+  };
   $('answer').hidden = false;
   $('rank').textContent = row.dominated
     ? 'ВАРИАНТ ' + (safeIndex + 1) + ' · УСТУПАЕТ ПО ВРЕМЕНИ'
-    : (safeIndex ? 'ВАРИАНТ ' + (safeIndex + 1) : 'ЛУЧШИЙ ИЗ ПРОВЕРЕННЫХ');
+    : (row === data.results[0] ? 'ЛУЧШИЙ ИЗ ПРОВЕРЕННЫХ' : 'ВАРИАНТ ' + (safeIndex + 1));
   $('winner').textContent = names(row) + (network.streets ? '' : ' · '+row.place.slice(4));
   const destination=stops.get(row.place);
   $('meetingPin').textContent=network.streets ?
@@ -428,6 +458,7 @@ function render(data, group, index) {
       row.opening==='open' ? 'Открыто по OSM' : 'Часы требуют уточнения', v.hours,
       v.doorHours && 'Вход '+v.doorHours, $('meetingPin').textContent].filter(Boolean).join(' · ');
   }
+  const windowTime = t => (formatFullDate(t) === formatFullDate(row.meetingStart) ? '' : formatShortDate(t)+' ') + format(t);
   const startDay = formatFullDate(row.meetingStart), endDay = formatFullDate(row.meetingEnd);
   const endPart = row.meetingEnd > row.meetingStart
     ? ' — ' + (endDay === startDay ? format(row.meetingEnd) : endDay + ' ' + format(row.meetingEnd))
@@ -438,6 +469,7 @@ function render(data, group, index) {
   const total = row.total ?? row.costs.reduce((a,b) => a+b,0);
   const mean = total / group.length;
   const cards = [['Максимум',row.maximum],['Разница',row.spread],['Сумма',total],['В среднем',mean]];
+  if (group.length > 1 && Number.isFinite(row.waitGap)) cards.push(['Ждать остальных',row.waitGap]);
   if (row.together !== null && row.together !== undefined) cards.push(['Вместе',row.together]);
   for (const [name,n] of cards) {
     const box = el('div');
@@ -453,7 +485,14 @@ function render(data, group, index) {
   $('routes').replaceChildren();
   for (const [i,p] of group.entries()) {
     const block = el('div',undefined,'trip'), lines = el('div');
-    lines.append(el('strong',stops.get(p.origin).name));
+    const start = stops.get(p.origin).name;
+    const finish = row.back.length ? stops.get(p.back || p.origin).name : '';
+    lines.append(el('strong',p.name || start));
+    if (p.name || finish) lines.append(el('p',[p.name && 'Из точки «'+start+'»',
+      finish && 'Обратно в «'+finish+'»'].filter(Boolean).join(' · ')));
+    const wait = row.gather - row.out[i].end;
+    lines.append(el('p','Выход '+windowTime(row.out[i].start)+' · прибытие '+windowTime(row.out[i].end)+
+      (wait > 0 ? ' · ждать остальных '+minutes(wait) : ''),'departure'));
     for (const [j,trip] of [row.out[i],row.back[i]].entries()) {
       if (!trip) continue;
       const prefix = j ? 'Обратно' : 'Туда';
@@ -478,23 +517,40 @@ function render(data, group, index) {
   const totalFeasible = data.feasible ?? data.results.length;
   $('count').textContent = statusPrefix + 'подходит ' + totalFeasible +
     (data.rejected ? ' · отброшено ' + data.rejected : '');
-  $('options').replaceChildren();
+  const rail = $('options');
+  const focusChoice = rail.contains(document.activeElement);
+  const offset = rail.scrollLeft;
+  rail.replaceChildren();
   visible.forEach((v,i) => {
     const btn = el('button',undefined,'choice' + (v.dominated ? ' dominated' : ''));
     btn.type = 'button';
     btn.setAttribute('aria-pressed',String(i===safeIndex));
     const label = el('span',names(v)+(network.streets ? '' : ' · '+v.place.slice(4)));
-    label.append(el('small',v.costs.map((t,k)=>letter(group[k].index)+' '+minutes(t)).join('  ·  ')));
+    label.append(el('small',v.costs.map((t,k)=>personName(group[k])+' '+minutes(t)).join('  ·  ')));
     if (v.venue) label.append(el('small',[network.categories[v.category],v.venue.address,
       v.opening==='open'?'Открыто по OSM':'Часы неизвестны'].filter(Boolean).join(' · ')));
     if (v.near) label.append(el('small','Рядом с '+stops.get(v.near).name));
     const note = formatTradeoff(v, group, data.metric);
     if (note) label.append(el('small',note,'tradeoff-note'));
-    btn.append(el('span',String(i+1)),label,el('b','Δ '+minutes(v.spread)));
-    btn.onclick = () => { render(data,group,i); $('winner').scrollIntoView({block:'center'}); };
+    const title = el('span',(pinned.has(v.place)?'★ ':'')+(i+1)+' · '+label.firstChild.textContent,'choiceTitle');
+    label.firstChild.replaceWith(title);
+    label.append(el('small','Макс. '+minutes(v.maximum)+' · разница '+minutes(v.spread),'figures'));
+    btn.append(label);
+    btn.onclick = () => render(data,group,i);
+    btn.onkeydown = e => {
+      const jump = {ArrowLeft:i-1, ArrowRight:i+1,Home:0,End:visible.length-1}[e.key];
+      if (jump === undefined) return;
+      e.preventDefault();
+      if (visible[jump]) render(data,group,jump);
+    };
     $('options').append(btn);
   });
 
+  const selected = rail.children[safeIndex];
+  rail.scrollLeft = offset;
+  if (selected.offsetLeft < rail.scrollLeft || selected.offsetLeft + selected.offsetWidth > rail.scrollLeft + rail.clientWidth)
+    rail.scrollLeft = selected.offsetLeft - (rail.clientWidth-selected.offsetWidth)/2;
+  if (focusChoice) selected.focus({preventScroll:true});
   const moreBtn = $('more');
   moreBtn.hidden = !data.hasMore;
   if (data.hasMore) {
@@ -503,12 +559,12 @@ function render(data, group, index) {
   }
   const toggleBtn = $('toggleAll');
   const domCount = data.dominated?.length || 0;
-  toggleBtn.hidden = !domCount;
+  toggleBtn.hidden = onlyPinned || !domCount;
   if (domCount) {
     toggleBtn.textContent = (showingAll ? 'Скрыть проигрывающие (' : 'Показать все (+') + domCount + ')';
     toggleBtn.onclick = () => {
       showingAll = !showingAll;
-      render(data, group, showingAll ? safeIndex : Math.min(safeIndex, data.results.length - 1));
+      render(data,group,0,row);
     };
   }
 }
@@ -533,7 +589,7 @@ function explain(data, group) {
   const details = el('details');
   details.append(el('summary','Почему некоторые места не подошли'));
   for (const f of data.failures || []) {
-    const who = Number.isInteger(f.person) ? 'Участник '+letter(group[f.person].index) : '';
+    const who = Number.isInteger(f.person) ? group[f.person].name || 'Участник '+letter(group[f.person].index) : '';
     details.append(el('p',[f.name || stops.get(f.place)?.name || f.place,who,reasons[f.reason],
       f.seconds ? minutes(f.seconds) : ''].filter(Boolean).join(' · ')));
   }
@@ -544,7 +600,9 @@ async function search(e, continueFrom=null) {
   e?.preventDefault();
   if (!continueFrom) {
     $('answer').hidden = true;
-    showingAll = false;
+    showingAll = onlyPinned = false;
+    pinned.clear();
+    atlas?.clear();
   }
   showNearby = false;
   $('diagnostics').hidden = true;
@@ -556,8 +614,8 @@ async function search(e, continueFrom=null) {
     const personal = $('personal').checked;
     const category = $('catalogue').hidden ? '' : $('category').value;
     const people = active().map(row => {
-      const [a,b] = row.querySelectorAll('label');
-      return {row, index:[...$('people').children].indexOf(row),origin:read(a),
+      const a = row.querySelector('.origin'), b = row.querySelector('.back');
+      return {row, name:row.querySelector('.nickname').value.trim(), index:[...$('people').children].indexOf(row),origin:read(a),
         readyAt:personal ? readDateTime(row.querySelector('.readyAt'),false) : '',
         homeBy:personal ? readDateTime(row.querySelector('.homeBy'),false) : '',
         back:!b.hidden && b.querySelector('input').value ? read(b) : null};
@@ -607,8 +665,11 @@ async function search(e, continueFrom=null) {
       return;
     }
     $('status').textContent = '';
+    const ids = new Set([...data.results,...data.dominated].map(r=>r.place));
+    for (const id of pinned) if (!ids.has(id)) pinned.delete(id);
+    if (!pinned.size) onlyPinned = false;
     render(data, people, 0);
-    if (e && innerWidth <= 850) $('answer').scrollIntoView();
+    if (e && (atlas || innerWidth <= 850)) (atlas ? $('geo') : $('answer')).scrollIntoView({block:'start'});
   } catch (error) {
     if (error.name === 'AbortError' || myVersion !== calcVersion) return;
     $('status').textContent = error.message;
@@ -647,7 +708,10 @@ async function init() {
     $('changes').value=3;
     $('map').setAttribute('hidden','');
     $('map').nextElementSibling.hidden=true;
-    const defaultLayer = demo && network.backdrop ? 'offline' : 'city';
+    let defaultLayer = demo && network.backdrop ? 'offline' : 'city';
+    try {
+      if (!demo) defaultLayer = localStorage.getItem('bmwf.layer') || defaultLayer;
+    } catch { /* Optional preference */ }
     atlas=await makeMap(network.backdrop, defaultLayer);
   }
   $('zone').textContent = network.zone;

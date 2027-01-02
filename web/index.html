@@ -7,6 +7,7 @@
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/style.css">
   <script defer src="/map.js"></script>
+  <script defer src="/contacts.js"></script>
   <script defer src="/app.js"></script>
 </head>
 <body>
@@ -21,6 +22,8 @@
     <form id="form">
       <fieldset id="inputs" disabled>
         <div class="row"><h2>Участники</h2><button type="button" id="add">+ Добавить</button></div>
+        <label class="inline"><input id="return" type="checkbox"> Туда и обратно</label>
+        <label id="returnBox" hidden>Выезд со встречи<input type="text" id="backTime" class="dt-input" inputmode="numeric" autocomplete="off" placeholder="ДД.ММ.ГГГГ ЧЧ:ММ"></label>
         <div id="people"></div>
         <label class="inline"><input type="checkbox" id="personal"> Личные сроки и запас времени</label>
         <div id="buffers" class="inset" hidden>
@@ -48,8 +51,6 @@
           <label><input type="radio" name="timeMode" value="arrive"><span>Прибыть к</span></label>
         </div>
         <input type="text" id="time" class="dt-input" inputmode="numeric" autocomplete="off" placeholder="ДД.ММ.ГГГГ ЧЧ:ММ" aria-label="Дата и время" required>
-        <label class="inline"><input id="return" type="checkbox"> Учесть обратную поездку</label>
-        <label id="returnBox" hidden>Обратно после встречи<input type="text" id="backTime" class="dt-input" inputmode="numeric" autocomplete="off" placeholder="ДД.ММ.ГГГГ ЧЧ:ММ"></label>
         <hr>
         <label>Как выбрать место
           <select id="metric">
@@ -81,7 +82,7 @@
         <div class="row map-head">
           <h2>Карта поездки</h2>
           <div class="map-tools">
-            <div id="mapModes" class="map-modes" role="group" aria-label="Стиль карты">
+            <div id="mapModes" class="map-modes" title="Город и Схема загружают тайлы через сервер. В Офлайн используются локальные улицы." role="group" aria-label="Стиль карты">
               <button type="button" data-layer="city">Город</button>
               <button type="button" data-layer="soft">Схема</button>
               <button type="button" data-layer="offline" hidden>Офлайн</button>
@@ -97,8 +98,22 @@
         <small id="tileNotice"></small>
       </article>
       <div id="status" role="status"></div>
-      <div id="diagnostics" hidden></div>
       <div id="answer" hidden>
+        <div class="row optionBar">
+          <h2>Варианты <span id="position" aria-live="polite"></span></h2>
+          <div class="steps">
+            <button type="button" id="shortlist" aria-pressed="false" hidden></button>
+            <button type="button" id="prev" aria-label="Предыдущий вариант">←</button>
+            <button type="button" id="next" aria-label="Следующий вариант">→</button>
+          </div>
+        </div>
+        <div id="options" role="group" aria-label="Варианты встречи"></div>
+        <div class="row"><small id="count"></small><button type="button" id="pin"></button></div>
+        <div id="listActions" class="actions">
+          <button type="button" id="nearby" hidden></button>
+          <button type="button" id="more" hidden></button>
+          <button type="button" id="toggleAll" hidden></button>
+        </div>
         <article class="result">
           <div class="eyebrow" id="rank"></div>
           <h2 id="winner"></h2>
@@ -110,18 +125,31 @@
           <small>Схема поездок туда · условные линии от старта до встречи</small>
           <div id="routes"></div>
         </article>
-        <div class="row"><h2>Сравнить варианты</h2><small id="count"></small></div>
-        <div id="options"></div>
-        <div id="listActions" class="actions">
-          <button type="button" id="nearby" hidden></button>
-          <button type="button" id="more" hidden></button>
-          <button type="button" id="toggleAll" hidden></button>
-        </div>
         <p>Подбор ограничен проверенными местами. Близкие платформы могут различаться. Уточняйте переходы и актуальность рейсов перед поездкой.</p>
       </div>
+      <div id="diagnostics" hidden></div>
     </section>
   </div>
 </main>
-<footer class="wrap" id="footerNote">BMWF 4.3 · Локальный расчёт по GTFS · MOTIS 2.11.4</footer>
+<dialog id="contacts" aria-labelledby="bookTitle">
+  <form id="contactEditor" autocomplete="off">
+    <div class="row"><h2 id="bookTitle">Контакты</h2><button id="closeBook" type="button" aria-label="Закрыть">✕</button></div>
+    <label>Контакт<select id="contactList"></select></label>
+    <label>Имя<input id="contactName" required maxlength="40" placeholder="Как подписать участника"></label>
+    <div id="savedPoints"></div>
+    <div class="pair">
+      <label>Выезжает из<select id="fromSlot"></select></label>
+      <label>Возвращается в<select id="toSlot"></select></label>
+    </div>
+    <p>Заполните хотя бы одну точку. Контакты сохраняются только в этом браузере и видны всем, кто пользуется его профилем.</p>
+    <p id="bookError" role="alert"></p>
+    <button class="primary" id="saveContact">Сохранить и выбрать</button>
+    <div class="row">
+      <button type="button" id="deleteContact">Удалить контакт</button>
+      <button type="button" id="applyContact">Выбрать без сохранения</button>
+    </div>
+  </form>
+</dialog>
+<footer class="wrap" id="footerNote">BMWF 4.4 · Локальный расчёт по GTFS · MOTIS 2.11.4</footer>
 </body>
 </html>
