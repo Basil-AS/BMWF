@@ -112,6 +112,11 @@ try {
     await first.locator('.openBook').click();
     await page.selectOption('#contactList','0');
     await page.click('#applyContact');
+    await page.check('#personal');
+    const oneWay = page.waitForRequest(r=>r.url().endsWith('/search'));
+    await search();
+    assert.equal((await oneWay).postDataJSON().people[0].back,null);
+    await page.uncheck('#personal');
     await page.check('#return');
     assert.equal(await first.locator('.origin input').inputValue(),'Озёрная · 0');
     await first.locator('.origin + .presets [data-slot=study]').click();

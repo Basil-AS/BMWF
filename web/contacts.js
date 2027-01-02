@@ -57,6 +57,7 @@ function markSlot(choices, key) {
   for (const btn of choices.children) btn.setAttribute('aria-pressed',String(btn.dataset.slot === key));
 }
 function applyProfile(row, profile) {
+  atlas?.unselect();
   row.profile = profile;
   row.querySelector('.nickname').value = profile.name;
   for (const key of ['origin','back']) {
@@ -68,6 +69,7 @@ function applyProfile(row, profile) {
       fillPoint(input,profile.points[slot]);
       markSlot(choices,slot);
       const point = profile.points[slot];
+      atlas?.select(input,(row.querySelector('.nickname').value.trim() || row.querySelector('.mark').textContent)+(key==='back' ? ' · Куда обратно' : ' · Откуда'));
       invalidate();
       if (point && input.validity.valid) atlas?.preview(stops.get(point.id));
     }
@@ -120,6 +122,8 @@ function editContact(row) {
   if (match >= 0) list.value = String(match);
   const fields = {};
   $('savedPoints').replaceChildren();
+  let explicitBack = false;
+  $('toSlot').onchange = () => { explicitBack = true; };
   function updateSlots() {
     const filled = Object.keys(slots).filter(k=>fields[k].value.trim());
     for (const select of [$('fromSlot'),$('toSlot')]) {
@@ -127,6 +131,7 @@ function editContact(row) {
       select.replaceChildren(...filled.map(k=>new Option(slots[k],k)));
       if (select === $('toSlot')) select.add(new Option('К старту','same'));
       if ([...select.options].some(o=>o.value===previous)) select.value = previous;
+      if (select === $('toSlot') && !explicitBack && filled.includes('home')) select.value = 'home';
       select.disabled = !filled.length;
     }
   }
@@ -142,6 +147,8 @@ function editContact(row) {
   }
   function display(prefill=false) {
     const record = book[list.value];
+    explicitBack = !!record;
+    if (snapshot) error.textContent = '';
     $('deleteContact').hidden = !record;
     $('saveContact').disabled = $('deleteContact').disabled = !snapshot;
     $('contactName').value = record?.name ?? (prefill ? row.querySelector('.nickname').value : '');
@@ -149,7 +156,8 @@ function editContact(row) {
     if (!record && prefill) {
       for (const key of ['back','origin']) {
         const input = row.querySelector('.'+key+' input');
-        const point = coordinates(input.value) || stops.get(input.dataset.key) || labels.get(input.value);
+        if (input.disabled) continue;
+        const point = network.streets ? coordinates(input.value) || stops.get(input.dataset.key) : labels.get(input.value);
         if (!point) continue;
         if (!points.home) points.home = point;
         else if (points.home.id !== point.id) points.work = point;
@@ -163,6 +171,13 @@ function editContact(row) {
     $('toSlot').value = record?.back || (points.home ? 'home' : 'same');
   }
   list.onchange = () => display();
+  dialog.onclose = () => {
+    if (dialog.open) return;
+    for (const input of Object.values(fields)) input.cancelHints?.();
+    $('savedPoints').replaceChildren();
+    $('contactName').value = '';
+    list.replaceChildren();
+  };
   $('closeBook').onclick = () => dialog.close();
   $('deleteContact').onclick = () => {
     const record = book[list.value];

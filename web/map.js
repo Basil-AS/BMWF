@@ -247,7 +247,10 @@ async function makeMap(local, initialLayer='city') {
     fit();
   }
 
-  return {show,clear() {
+  return {show,unselect() {
+    picked = null;
+    $('mapHelp').textContent = 'Выберите поле и укажите точку на карте.';
+  },clear() {
     clear();
     returning = false;
     if (!picked || !picked.isConnected || picked.disabled) $('mapHelp').textContent = 'Выберите поле и укажите точку на карте.';

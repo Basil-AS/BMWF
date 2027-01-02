@@ -268,7 +268,7 @@ function field(title, id) {
     list.replaceChildren(...matches);
   }
   input.addEventListener('focus', () => { input.select(); suggest(); });
-  input.addEventListener('input', suggest);
+  input.addEventListener('input', () => { delete input.dataset.key; suggest(); });
   label.append(input, list);
   return label;
 }
@@ -525,15 +525,15 @@ function render(data, group, index, keep) {
     const btn = el('button',undefined,'choice' + (v.dominated ? ' dominated' : ''));
     btn.type = 'button';
     btn.setAttribute('aria-pressed',String(i===safeIndex));
-    const label = el('span',names(v)+(network.streets ? '' : ' · '+v.place.slice(4)));
+    const label = el('span');
+    const title = names(v)+(network.streets ? '' : ' · '+v.place.slice(4));
+    label.append(el('span',(pinned.has(v.place)?'★ ':'')+(i+1)+' · '+title,'choiceTitle'));
     label.append(el('small',v.costs.map((t,k)=>personName(group[k])+' '+minutes(t)).join('  ·  ')));
     if (v.venue) label.append(el('small',[network.categories[v.category],v.venue.address,
       v.opening==='open'?'Открыто по OSM':'Часы неизвестны'].filter(Boolean).join(' · ')));
     if (v.near) label.append(el('small','Рядом с '+stops.get(v.near).name));
     const note = formatTradeoff(v, group, data.metric);
     if (note) label.append(el('small',note,'tradeoff-note'));
-    const title = el('span',(pinned.has(v.place)?'★ ':'')+(i+1)+' · '+label.firstChild.textContent,'choiceTitle');
-    label.firstChild.replaceWith(title);
     label.append(el('small','Макс. '+minutes(v.maximum)+' · разница '+minutes(v.spread),'figures'));
     btn.append(label);
     btn.onclick = () => render(data,group,i);
@@ -613,12 +613,13 @@ async function search(e, continueFrom=null) {
   try {
     const personal = $('personal').checked;
     const category = $('catalogue').hidden ? '' : $('category').value;
+    const needsBack = $('return').checked || (personal && active().some(r=>r.querySelector('.homeBy').value.trim()));
     const people = active().map(row => {
       const a = row.querySelector('.origin'), b = row.querySelector('.back');
       return {row, name:row.querySelector('.nickname').value.trim(), index:[...$('people').children].indexOf(row),origin:read(a),
         readyAt:personal ? readDateTime(row.querySelector('.readyAt'),false) : '',
         homeBy:personal ? readDateTime(row.querySelector('.homeBy'),false) : '',
-        back:!b.hidden && b.querySelector('input').value ? read(b) : null};
+        back:needsBack && b.querySelector('input').value.trim() ? read(b) : null};
     });
     if (people.length < 2 && !(network.streets && people.length===1 && ($('manual').open || category)))
       throw Error('Для одного участника задайте место вручную. Для автоподбора нужны двое.');

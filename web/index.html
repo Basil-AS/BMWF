@@ -32,7 +32,7 @@
             <label>Выход, мин<input id="exit" type="number" min="0" max="60" value="0" required></label>
           </div>
           <label>Минимум вместе, мин<input id="duration" type="number" min="0" max="1440" value="0" required></label>
-          <small>Укажите сроки дома для всех, чтобы рассчитать общий уход, или задайте время обратного выезда ниже.</small>
+          <small>Укажите сроки дома для всех, чтобы рассчитать общий уход, или включите «Туда и обратно» и задайте время выезда со встречи.</small>
         </div>
         <div id="catalogue" hidden>
           <hr>
@@ -82,7 +82,7 @@
         <div class="row map-head">
           <h2>Карта поездки</h2>
           <div class="map-tools">
-            <div id="mapModes" class="map-modes" title="Город и Схема загружают тайлы через сервер. В Офлайн используются локальные улицы." role="group" aria-label="Стиль карты">
+            <div id="mapModes" class="map-modes" title="Город и Схема загружают тайлы через сервер. В режиме «Офлайн» используются локальные улицы." role="group" aria-label="Стиль карты">
               <button type="button" data-layer="city">Город</button>
               <button type="button" data-layer="soft">Схема</button>
               <button type="button" data-layer="offline" hidden>Офлайн</button>
@@ -138,8 +138,8 @@
     <label>Имя<input id="contactName" required maxlength="40" placeholder="Как подписать участника"></label>
     <div id="savedPoints"></div>
     <div class="pair">
-      <label>Выезжает из<select id="fromSlot"></select></label>
-      <label>Возвращается в<select id="toSlot"></select></label>
+      <label>Старт<select id="fromSlot"></select></label>
+      <label>Возврат<select id="toSlot"></select></label>
     </div>
     <p>Заполните хотя бы одну точку. Контакты сохраняются только в этом браузере и видны всем, кто пользуется его профилем.</p>
     <p id="bookError" role="alert"></p>
