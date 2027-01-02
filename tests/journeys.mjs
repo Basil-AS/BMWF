@@ -68,20 +68,24 @@ try {
     const exact = await search();
     assert.equal(exact.checked,1);
     assert.equal(exact.results[0].back[0].legs.at(-1).destination,'Сад');
-    const deadline = Date.parse(await page.inputValue('#time') + ':00+03:00')/1000;
+    const timeVal = await page.inputValue('#time');
+    assert.match(timeVal, /^\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}$/);
+    assert.match(await page.innerText('#windowInfo'), /\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}/);
+    const [euroDay, euroClock] = timeVal.split(' ');
+    const [dd, mm, yyyy] = euroDay.split('.');
+    const deadline = Date.parse(`${yyyy}-${mm}-${dd}T${euroClock}:00+03:00`)/1000;
     assert.ok(exact.results[0].out.every(r=>r.end <= deadline));
     await page.uncheck('#people .person:last-child input[type=checkbox]');
     assert.equal(await page.isVisible('#answer'), false);
     assert.equal((await search()).results[0].costs.length,2);
     await page.uncheck('#return');
     await page.click('label:has([value="depart"])');
-    const date = (await page.inputValue('#time')).split('T')[0];
-    await page.fill('#time',date+'T02:00');
+    await page.fill('#time',`${euroDay} 02:00`);
     assert.equal((await search()).results.length,0);
     assert.match(await page.innerText('#status'),/нет подходящей/);
     assert.deepEqual(errors,[]);
     await page.close();
-    console.log('OK — MOTIS, прибытие, возврат, исключение участника, отсутствие рейса, ширина '+width);
+    console.log('OK — MOTIS, прибытие, возврат, формат дат ДД.ММ.ГГГГ, исключение участника, ширина '+width);
   }
 } finally {
   await browser?.close();

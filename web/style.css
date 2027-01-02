@@ -63,16 +63,27 @@ footer{padding:32px 0}
 [hidden]{display:none!important}
 @media(max-width:850px){.layout{grid-template-columns:1fr}.wrap{max-width:650px}.result,fieldset{padding:16px}#summary{gap:16px}#summary b{font-size:18px}#source{font-size:10px}.bar{gap:5px}.logo{font-size:18px}input:not([type=checkbox],[type=radio]),select{font-size:16px}.pair{grid-template-columns:1fr 1fr}.trip{font-size:14px}}
 #geo{border-radius:18px;border:1px solid var(--line);background:var(--panel);padding:16px;margin-bottom:16px}
-#canvas{height:clamp(290px,42vh,490px);border-radius:12px;background:#edf1e9;margin:12px 0;isolation:isolate;color:#203530}
+#canvas{height:clamp(320px,46vh,520px);border-radius:12px;background:#edf1e9;margin:12px 0;isolation:isolate;color:#203530;transition:height .18s ease}
+#geo.expanded #canvas{height:min(76vh,760px)}
+:root.dark #canvas{background:#141e1b;color:#dbe9e2}
+:root.dark #canvas .leaflet-tile-pane{filter:brightness(.86) invert(1) contrast(.92) hue-rotate(195deg) saturate(.68)}
+:root.dark #canvas .leaflet-control-attribution,:root.dark #canvas .leaflet-control-zoom a,:root.dark #canvas .leaflet-control-scale-line{background:#1a2924e6;color:#eef7ef;border-color:#354b42}
+:root.dark #canvas .leaflet-control-attribution a{color:#a4e7bd}
+.map-head{gap:8px}
+.map-tools{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.map-modes{display:inline-flex;background:var(--bg);padding:3px;border-radius:10px;gap:2px;border:1px solid var(--line)}
+.map-modes button{padding:5px 10px;border-radius:7px;font-size:13px;color:var(--muted)}
+.map-modes button[aria-pressed=true]{background:var(--panel);color:var(--green);box-shadow:0 1px 4px #172e2918}
 .road{text-align:center;color:#5a695e;font:11px system-ui;text-shadow:1px 1px white,-1px -1px white;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.pin{display:grid;place-items:center;width:28px;height:28px;font:bold 15px system-ui;color:white;border:2px solid white;border-radius:50%;box-shadow:0 2px 6px #26352c55}
+:root.dark .road{color:#b6cbc0;text-shadow:1px 1px #101916,-1px -1px #101916}
+.pin{display:grid;place-items:center;width:30px;height:30px;font:bold 15px system-ui;color:white;border:2.5px solid white;border-radius:50%;box-shadow:0 2px 8px #18251e66}
 #walkBox{margin:12px 0}
 .suggest{max-height:250px;overflow:auto;background:var(--panel);border-radius:10px}
 .suggest button{display:block;width:100%;text-align:left;border-bottom:1px solid var(--line)}
 .suggest small{display:block;font-weight:400}
 #geo .row{flex-wrap:wrap}
 #geo small{font-size:12px}
-#mapHelp{font-size:13px}
+#mapHelp{font-size:13px;margin-top:6px}
 #canvas img{max-width:none}
 #meetingPin:not(:empty){margin:-5px 0 16px}
 #deltaBox{margin-top:12px}
@@ -89,7 +100,14 @@ footer{padding:32px 0}
 #diagnostics button,#cancel{border:1px solid var(--line);background:var(--panel);margin-top:8px}
 #cancel{width:100%}
 #options span,#winner,#meetingPin,#diagnostics{overflow-wrap:anywhere}
-input[type=datetime-local]{min-width:0;max-width:100%}
+.dt-wrap{position:relative;display:flex;align-items:center;margin-top:5px;min-width:0;max-width:100%}
+#time{margin-top:0}
+#form>.dt-wrap,fieldset>.dt-wrap{margin-top:10px}
+.dt-wrap .dt-input{margin-top:0;padding-right:38px;font-variant-numeric:tabular-nums}
+.dt-native{position:absolute;left:0;bottom:0;width:0;height:0;opacity:0;pointer-events:none;border:0;padding:0;margin:0;min-height:0}
+.dt-btn{position:absolute;right:4px;top:50%;transform:translateY(-50%);width:32px;height:32px;padding:0;display:grid;place-items:center;border-radius:7px;color:var(--muted)}
+.dt-btn:hover,.dt-btn:focus-visible{color:var(--green);background:var(--tint)}
+input[type=datetime-local],.dt-input{min-width:0;max-width:100%}
 .layout>*,.person>div>div,.trip>div,.choice>span,.row>*{min-width:0}
 .layout>*,fieldset,form,section,#geo,#canvas{max-width:100%}
 #geo,#canvas{min-width:0}
@@ -99,7 +117,7 @@ input[type=datetime-local]{min-width:0;max-width:100%}
 @media(max-width:850px){
   .layout{grid-template-columns:minmax(0,1fr)}
   .pair,.switch{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .person input[type=datetime-local]{padding-inline:4px;font-size:14px}
+  .person .dt-input{padding-left:8px;padding-right:34px;font-size:14px}
   .person>div{width:0}
   #category{white-space:normal}
   .trip{flex-wrap:wrap}

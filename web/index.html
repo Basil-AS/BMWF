@@ -47,9 +47,9 @@
           <label><input type="radio" name="timeMode" value="depart" checked><span>Выехать с</span></label>
           <label><input type="radio" name="timeMode" value="arrive"><span>Прибыть к</span></label>
         </div>
-        <input type="datetime-local" id="time" aria-label="Дата и время" required>
+        <input type="text" id="time" class="dt-input" inputmode="numeric" autocomplete="off" placeholder="ДД.ММ.ГГГГ ЧЧ:ММ" aria-label="Дата и время" required>
         <label class="inline"><input id="return" type="checkbox"> Учесть обратную поездку</label>
-        <label id="returnBox" hidden>Обратно после встречи<input type="datetime-local" id="backTime"></label>
+        <label id="returnBox" hidden>Обратно после встречи<input type="text" id="backTime" class="dt-input" inputmode="numeric" autocomplete="off" placeholder="ДД.ММ.ГГГГ ЧЧ:ММ"></label>
         <hr>
         <label>Как выбрать место
           <select id="metric">
@@ -78,13 +78,23 @@
     </form>
     <section aria-label="Сравнение маршрутов">
       <article id="geo" hidden>
-        <div class="row"><h2>Карта поездки</h2><button id="fit" type="button">Показать все</button></div>
+        <div class="row map-head">
+          <h2>Карта поездки</h2>
+          <div class="map-tools">
+            <div id="mapModes" class="map-modes" role="group" aria-label="Стиль карты">
+              <button type="button" data-layer="city">Город</button>
+              <button type="button" data-layer="soft">Схема</button>
+              <button type="button" data-layer="offline" hidden>Офлайн</button>
+            </div>
+            <button id="fit" type="button">Показать все</button>
+            <button id="expandMap" type="button" aria-pressed="false">Крупнее</button>
+          </div>
+        </div>
         <p id="mapHelp">Укажите адрес или выберите поле и щёлкните на карте.</p>
         <div id="canvas" aria-label="Интерактивная карта поездок"></div>
-        <div class="row"><small id="mapKey">Пунктир — пешком · линия — транспорт между остановками</small>
+        <div class="row"><small id="mapKey">Пунктир — пешком · линия — транспорт · кружки — пересадки</small>
           <button type="button" id="reverse" hidden>Обратно</button></div>
         <small id="tileNotice"></small>
-        <button id="tiles" type="button" hidden>Включить подложку OSM по сети</button>
       </article>
       <div id="status" role="status"></div>
       <div id="diagnostics" hidden></div>
@@ -112,6 +122,6 @@
     </section>
   </div>
 </main>
-<footer class="wrap">BMWF 4.2 · Локальный расчёт по GTFS · MOTIS 2.11.4</footer>
+<footer class="wrap" id="footerNote">BMWF 4.3 · Локальный расчёт по GTFS · MOTIS 2.11.4</footer>
 </body>
 </html>
