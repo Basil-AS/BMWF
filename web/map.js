@@ -40,7 +40,7 @@ async function makeMap(local, initialLayer='city') {
   const routes = L.featureGroup().addTo(map);
   const stopsLayer = L.featureGroup().addTo(map);
   const pins = L.featureGroup().addTo(map);
-  let picked, timer, seq = 0, activeMode = null, tileLayer = null;
+  let picked, timer, returning = false, seq = 0, activeMode = null, tileLayer = null;
 
   const colors = {river:'#78b7d8',canal:'#92c5df',rail:'#afa7ab',subway:'#8b9da8',
     motorway:'#e6b36e',trunk:'#e6b36e',primary:'#edd09d',secondary:'#efe0be',tertiary:'#e5eadf'};
@@ -141,10 +141,15 @@ async function makeMap(local, initialLayer='city') {
   }
 
   for (const btn of document.querySelectorAll('#mapModes button')) {
-    btn.onclick = () => setLayer(btn.dataset.layer);
+    btn.onclick = () => {
+      setLayer(btn.dataset.layer);
+      if (network.source !== 'demo') {
+        try { localStorage.setItem('bmwf.layer',btn.dataset.layer); } catch { /* Optional preference */ }
+      }
+    };
   }
   map.on('moveend', refreshOffline);
-  setLayer(initialLayer);
+  setLayer(['city','soft','offline'].includes(initialLayer) ? initialLayer : 'city');
 
   new ResizeObserver(()=>map.invalidateSize()).observe($('canvas'));
   const fit = () => {
@@ -184,8 +189,11 @@ async function makeMap(local, initialLayer='city') {
     $('reverse').hidden = true;
   }
 
-  function show(row,group,back=false) {
+  function show(row,group,back=returning && !!row.back.length) {
     clear();
+    returning = back;
+    picked = null;
+    $('mapHelp').textContent = back ? 'Со встречи к точкам возврата' : 'От участников к месту встречи';
     const isDark = document.documentElement.classList.contains('dark');
     const haloColor = isDark ? '#101916' : '#ffffff';
     $('reverse').hidden = !row.back.length;
@@ -195,7 +203,7 @@ async function makeMap(local, initialLayer='city') {
     group.forEach((p,i)=>{
       const tone = getComputedStyle(p.row.querySelector('.mark')).backgroundColor;
       const endpoint = stops.get(back && p.back || p.origin);
-      pin(endpoint, letter(p.index), tone, 'Участник ' + letter(p.index));
+      pin(endpoint, letter(p.index), tone, p.name || 'Участник ' + letter(p.index));
       const trip = (back ? row.back : row.out)[i];
       if (!trip) return;
       for (const leg of trip.legs) {
@@ -239,7 +247,14 @@ async function makeMap(local, initialLayer='city') {
     fit();
   }
 
-  return {show,clear,select(input,title) {
+  return {show,unselect() {
+    picked = null;
+    $('mapHelp').textContent = 'Выберите поле и укажите точку на карте.';
+  },clear() {
+    clear();
+    returning = false;
+    if (!picked || !picked.isConnected || picked.disabled) $('mapHelp').textContent = 'Выберите поле и укажите точку на карте.';
+  },select(input,title) {
     picked = input;
     $('mapHelp').textContent = 'Щелчок по карте заполнит поле «'+title+'».';
   }, preview(s) {

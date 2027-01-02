@@ -42,10 +42,21 @@ try {
   await page.click('#expandMap');
   assert.equal(await page.locator('#expandMap').getAttribute('aria-pressed'), 'true');
   await page.click('#expandMap');
-  await page.click('.person > button');
+  await page.click('[aria-label="Удалить участника"]');
   const start=page.locator('#people label input:visible').first();
   await start.fill('Учебная улица 42');
   await page.locator('.suggest button').first().click();
+  const person=page.locator('#people .person').first();
+  await person.locator('.openBook').click();
+  await page.fill('#contactName','Участник карты');
+  await page.fill('#contact-study','40.0300, 10.001');
+  await page.selectOption('#fromSlot','study');
+  await page.selectOption('#toSlot','home');
+  await page.click('#saveContact');
+  await page.waitForSelector('#contacts',{state:'hidden'});
+  assert.equal(await start.inputValue(),'40.0300, 10.001');
+  await person.locator('.origin + .presets [data-slot=home]').click();
+  assert.ok(await start.getAttribute('data-key'));
   await page.click('#manual summary');
   await page.fill('#places input','40.0300, 10.082');
   await page.check('#return');
@@ -59,6 +70,9 @@ try {
     assert.ok(trip.legs.every(l=>l.geometry?.points));
   }
   await page.click('#reverse');
+  await page.click('#pin');
+  assert.equal(await page.innerText('#reverse'),'Туда');
+  assert.match(await page.innerText('#routes'),/Участник карты/);
   await page.waitForSelector('#canvas canvas');
   await page.click('#manual summary');
   await page.selectOption('#category','coffee');
@@ -79,6 +93,12 @@ try {
       .map(e=>[e.id || e.tagName,Math.ceil(e.getBoundingClientRect().right)]));
   assert.deepEqual(overflow,[]);
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth));
+  await page.setViewportSize({width:1920,height:1080});
+  assert.ok((await page.locator('#canvas').boundingBox()).width > 1400);
+  assert.ok((await page.locator('#form').boundingBox()).width < 360);
+  assert.ok(await page.evaluate(()=>document.querySelector('#options').getBoundingClientRect().top <
+    document.querySelector('#routes').getBoundingClientRect().top));
+  await page.setViewportSize({width:390,height:844});
   await start.focus();
   await page.locator('#canvas').click({position:{x:130,y:125}});
   assert.match(await start.inputValue(),/^\d+\.\d+, /);

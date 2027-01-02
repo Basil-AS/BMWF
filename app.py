@@ -28,6 +28,7 @@ ASSETS = {
     "/": ("index.html", "text/html"),
     "/style.css": ("style.css", "text/css"),
     "/map.js": ("map.js", "text/javascript"),
+    "/contacts.js": ("contacts.js", "text/javascript"),
     "/app.js": ("app.js", "text/javascript"),
 }
 
