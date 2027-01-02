@@ -177,8 +177,19 @@ def rank_candidates(items, metric, delta=DEFAULT_DELTA, show_all=False):
     return pool, []
 
 
+_EURO_LOCAL_RE = re.compile(r"^(\d{1,2})\.(\d{1,2})\.(\d{4})(?:,\s*|\s+|T)(\d{1,2}):(\d{2})$")
+
+
 def parse_local(value, zone):
-    dt = datetime.fromisoformat(value)
+    if not isinstance(value, str):
+        raise ValueError("Ожидается строка даты и времени.")
+    raw = value.strip()
+    m = _EURO_LOCAL_RE.match(raw)
+    if m:
+        day, month, year, hour, minute = map(int, m.groups())
+        dt = datetime(year, month, day, hour, minute)
+    else:
+        dt = datetime.fromisoformat(raw)
     if dt.tzinfo or dt.second or dt.microsecond:
         raise ValueError("Ожидается местное время с точностью до минуты.")
     local = dt.replace(tzinfo=zone)

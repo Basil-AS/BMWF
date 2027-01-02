@@ -32,13 +32,120 @@ const signedMinutes = sec => {
 const letter = i => 'АБВГДЕ'[i];
 const mark = i => el('span', letter(i), 'mark c' + i);
 const stops = new Map(), labels = new Map();
-let network, clock, calendar, counter = 0, calcVersion = 0, activeAbort = null, showingAll = false;
-const format = t => clock.format(t * 1000);
+let network, dtParts, counter = 0, calcVersion = 0, activeAbort = null, showingAll = false;
+let atlas, showNearby = false;
+
+function euroDate(iso) {
+  const m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return m ? m[3] + '.' + m[2] + '.' + m[1] : String(iso || '');
+}
+function isoToEuroDateTime(iso) {
+  const m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})[T\s](\d{2}):(\d{2})/);
+  return m ? m[3] + '.' + m[2] + '.' + m[1] + ' ' + m[4] + ':' + m[5] : String(iso || '');
+}
+function parseDateTimeValue(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  let day, month, year, hour, minute;
+  let m = s.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})(?:,\s*|\s+|T)(\d{1,2}):(\d{2})$/);
+  if (m) {
+    [, day, month, year, hour, minute] = m.map(Number);
+  } else {
+    m = s.match(/^(\d{4})-(\d{2})-(\d{2})[T\s](\d{2}):(\d{2})$/);
+    if (!m) return null;
+    [, year, month, day, hour, minute] = m.map(Number);
+  }
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
+  const check = new Date(Date.UTC(year, month - 1, day));
+  if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) return null;
+  const pad = n => String(n).padStart(2, '0');
+  return year + '-' + pad(month) + '-' + pad(day) + 'T' + pad(hour) + ':' + pad(minute);
+}
+function partsAt(sec) {
+  const map = {};
+  for (const p of dtParts.formatToParts(sec * 1000)) map[p.type] = p.value;
+  return map;
+}
+const format = sec => { const p = partsAt(sec); return p.hour + ':' + p.minute; };
+const formatShortDate = sec => { const p = partsAt(sec); return p.day + '.' + p.month; };
+const formatFullDate = sec => { const p = partsAt(sec); return p.day + '.' + p.month + '.' + p.year; };
+
+function enhanceDateTime(input) {
+  if (input.parentElement?.classList.contains('dt-wrap')) return;
+  const wrap = el('div', undefined, 'dt-wrap');
+  input.before(wrap);
+  const native = el('input', undefined, 'dt-native');
+  native.type = 'datetime-local';
+  native.tabIndex = -1;
+  native.setAttribute('aria-hidden', 'true');
+  if (network) {
+    native.min = network.first + 'T00:00';
+    native.max = network.last + 'T23:59';
+  }
+  const btn = el('button', undefined, 'dt-btn');
+  btn.type = 'button';
+  btn.title = 'Выбрать дату в календаре';
+  btn.setAttribute('aria-label', 'Выбрать дату в календаре');
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 20 20');
+  svg.setAttribute('width', '16');
+  svg.setAttribute('height', '16');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  path.setAttribute('fill', 'currentColor');
+  path.setAttribute('d', 'M6 2a1 1 0 0 1 1 1v1h6V3a1 1 0 1 1 2 0v1h1.5A2.5 2.5 0 0 1 19 6.5v10a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 1 16.5v-10A2.5 2.5 0 0 1 3.5 4H5V3a1 1 0 0 1 1-1Zm10.5 6h-13v8.5c0 .28.22.5.5.5h12c.28 0 .5-.22.5-.5V8Zm-13-2v.5h13V6.5a.5.5 0 0 0-.5-.5h-12a.5.5 0 0 0-.5.5Z');
+  svg.append(path);
+  btn.append(svg);
+  wrap.append(input, native, btn);
+
+  input.addEventListener('input', () => input.setCustomValidity(''));
+  input.addEventListener('change', () => {
+    const iso = parseDateTimeValue(input.value);
+    if (iso) {
+      input.value = isoToEuroDateTime(iso);
+      native.value = iso;
+    }
+  });
+  btn.onclick = () => {
+    if (input.disabled) return;
+    const iso = parseDateTimeValue(input.value) || (network ? network.date + 'T10:00' : '');
+    if (iso) native.value = iso;
+    if (typeof native.showPicker === 'function') {
+      try { native.showPicker(); return; } catch {}
+    }
+    input.focus();
+  };
+  native.addEventListener('change', () => {
+    if (!native.value) return;
+    input.value = isoToEuroDateTime(native.value);
+    input.setCustomValidity('');
+    input.dispatchEvent(new Event('input', {bubbles: true}));
+  });
+}
+
+function readDateTime(input, required) {
+  const raw = input.value.trim();
+  if (!raw && !required) return '';
+  const iso = parseDateTimeValue(raw);
+  if (!iso) {
+    input.setCustomValidity('Введите дату в формате ДД.ММ.ГГГГ ЧЧ:ММ');
+    input.reportValidity();
+    throw Error('Введите дату и время в формате ДД.ММ.ГГГГ ЧЧ:ММ.');
+  }
+  const minIso = network.first + 'T00:00', maxIso = network.last + 'T23:59';
+  if (iso < minIso || iso > maxIso) {
+    const msg = 'Доступны даты с ' + euroDate(network.first) + ' по ' + euroDate(network.last);
+    input.setCustomValidity(msg);
+    input.reportValidity();
+    throw Error(msg + '.');
+  }
+  input.value = isoToEuroDateTime(iso);
+  return iso;
+}
+
 const names = row => stops.get(row.place).name;
 const normalize = s => s.toLowerCase().replaceAll('ё','е').replace(/[«»"]/g,'');
 const active = () => [...$('people').children].filter(x => x.querySelector('input').checked);
-
-let atlas, showNearby = false;
 async function post(path, body, signal) {
   const signals = [AbortSignal.timeout(60000)];
   if (signal) signals.push(signal);
@@ -187,7 +294,7 @@ function controls() {
     back.hidden = !($('return').checked || $('personal').checked) || !on;
     const limits = row.querySelector('.limits');
     limits.hidden = !$('personal').checked || !on;
-    for (const input of limits.querySelectorAll('input')) input.disabled = limits.hidden;
+    for (const ctrl of limits.querySelectorAll('input,button')) ctrl.disabled = limits.hidden;
     back.querySelector('input').disabled = back.hidden;
     if (network.streets) {
       back.parentElement.hidden = back.hidden;
@@ -201,8 +308,10 @@ function controls() {
   for (const input of $('buffers').querySelectorAll('input')) input.disabled = $('buffers').hidden;
   $('catalogue').hidden = !Object.keys(network.categories || {}).length || $('manual').open;
   $('venueFilters').hidden = !$('category').value;
-  $('backTime').required = $('return').checked;
-  $('backTime').disabled = $('returnBox').hidden = !$('return').checked;
+  const wantReturn = $('return').checked;
+  $('backTime').required = wantReturn;
+  $('returnBox').hidden = !wantReturn;
+  for (const ctrl of $('returnBox').querySelectorAll('input,button')) ctrl.disabled = !wantReturn;
   const isBalance = $('metric').value === 'balance';
   $('deltaBox').hidden = !isBalance;
   $('delta').disabled = !isBalance;
@@ -225,11 +334,13 @@ function addRow(person, id) {
     for (const [key, title] of [['readyAt','Свободен с'],['homeBy','Дома не позже']]) {
       const label = el('label',title);
       const input = el('input');
-      input.className = key;
-      input.type = 'datetime-local';
-      input.min = network.first+'T00:00';
-      input.max = network.last+'T23:59';
+      input.className = key + ' dt-input';
+      input.type = 'text';
+      input.inputMode = 'numeric';
+      input.autocomplete = 'off';
+      input.placeholder = 'ДД.ММ.ГГГГ ЧЧ:ММ';
       label.append(input);
+      enhanceDateTime(input);
       limits.append(label);
     }
     fields.append(limits);
@@ -317,9 +428,12 @@ function render(data, group, index) {
       row.opening==='open' ? 'Открыто по OSM' : 'Часы требуют уточнения', v.hours,
       v.doorHours && 'Вход '+v.doorHours, $('meetingPin').textContent].filter(Boolean).join(' · ');
   }
-  const windowTime = t=>calendar.format(t*1000)+' '+format(t);
+  const startDay = formatFullDate(row.meetingStart), endDay = formatFullDate(row.meetingEnd);
+  const endPart = row.meetingEnd > row.meetingStart
+    ? ' — ' + (endDay === startDay ? format(row.meetingEnd) : endDay + ' ' + format(row.meetingEnd))
+    : '';
   $('windowInfo').textContent = (network.source==='bustime'?'По оценке · ':'')+
-    'Начало '+windowTime(row.meetingStart)+(row.meetingEnd>row.meetingStart?' — '+windowTime(row.meetingEnd):'');
+    'Начало ' + startDay + ' ' + format(row.meetingStart) + endPart;
   $('summary').replaceChildren();
   const total = row.total ?? row.costs.reduce((a,b) => a+b,0);
   const mean = total / group.length;
@@ -345,8 +459,9 @@ function render(data, group, index) {
       const prefix = j ? 'Обратно' : 'Туда';
       lines.append(el('p',prefix + ' · ' + minutes(trip.cost) + ' · пересадок ' + trip.changes));
       if (!trip.legs.length) lines.append(el('p','Уже на месте'));
-      const day = (j && $('return').checked ? $('backTime') : $('time')).value.slice(5,10).split('-').reverse().join('.');
-      const stamp = t => (calendar.format(t*1000) === day ? '' : calendar.format(t*1000) + ' ') + format(t);
+      const refIso = parseDateTimeValue((j && $('return').checked ? $('backTime') : $('time')).value);
+      const refDay = refIso ? euroDate(refIso.slice(0,10)) : '';
+      const stamp = t => (formatFullDate(t) === refDay ? '' : formatShortDate(t) + ' ') + format(t);
       const gap = trip.cost - (trip.end - trip.start);
       if (gap > 0) lines.append(el('p',(!j && $('form').elements.timeMode.value === 'arrive' ? 'Запас до встречи ' : 'До отправления ') + minutes(gap)));
       const source = j ? names(row) : stops.get(p.origin).name;
@@ -443,8 +558,8 @@ async function search(e, continueFrom=null) {
     const people = active().map(row => {
       const [a,b] = row.querySelectorAll('label');
       return {row, index:[...$('people').children].indexOf(row),origin:read(a),
-        readyAt:personal ? row.querySelector('.readyAt').value : '',
-        homeBy:personal ? row.querySelector('.homeBy').value : '',
+        readyAt:personal ? readDateTime(row.querySelector('.readyAt'),false) : '',
+        homeBy:personal ? readDateTime(row.querySelector('.homeBy'),false) : '',
         back:!b.hidden && b.querySelector('input').value ? read(b) : null};
     });
     if (people.length < 2 && !(network.streets && people.length===1 && ($('manual').open || category)))
@@ -453,14 +568,16 @@ async function search(e, continueFrom=null) {
     if ($('manual').open && !places.length) throw Error('Добавьте место или сверните ручной выбор.');
     if (!$('return').checked && people.some(p=>p.homeBy) && !people.every(p=>p.homeBy))
       throw Error('Задайте срок дома для каждого или включите общее время обратной поездки.');
+    const whenIso = readDateTime($('time'), true);
+    const backIso = $('return').checked ? readDateTime($('backTime'), true) : null;
     const body = {people:people.map(({origin,back,readyAt,homeBy})=>({origin,back,readyAt,homeBy})), places,
       category, openOnly:!!category && $('openOnly').checked, venueText:category ? $('venueText').value : '',
       entry:personal ? +$('entry').value : 0, exit:personal ? +$('exit').value : 0,
       duration:personal ? +$('duration').value : 0, diagnose:network.streets,
-      time:$('time').value, arrive:$('form').elements.timeMode.value === 'arrive',
+      time:whenIso, arrive:$('form').elements.timeMode.value === 'arrive',
       metric:$('metric').value, delta:+$('delta').value,
       minutes:+$('minutes').value, changes:+$('changes').value,
-      walk:+$('walk').value, backTime:$('return').checked ? $('backTime').value : null};
+      walk:+$('walk').value, backTime:backIso};
     if (continueFrom) body.continueFrom = continueFrom;
     $('status').textContent = continueFrom ? 'Проверяем следующие варианты…' : 'Сверяем рейсы и пересадки…';
     $('cancel').hidden = false;
@@ -506,9 +623,13 @@ async function search(e, continueFrom=null) {
 async function init() {
   $('theme').onclick = () => document.documentElement.classList.toggle('dark');
   network = await (await fetch('/network')).json();
+  if ($('footerNote') && network.version) {
+    $('footerNote').textContent = 'BMWF ' + network.version + ' · Локальный расчёт по GTFS · MOTIS 2.11.4';
+  }
   const demo = network.source === 'demo', archive = network.source === 'moscow';
-  clock = new Intl.DateTimeFormat('ru',{timeZone:network.zone,hour:'2-digit',minute:'2-digit'});
-  calendar = new Intl.DateTimeFormat('ru',{timeZone:network.zone,day:'2-digit',month:'2-digit'});
+  dtParts = new Intl.DateTimeFormat('ru-RU',{
+    timeZone:network.zone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'
+  });
   $('source').textContent = demo ? 'Учебная сеть' : archive ? 'Москва · архив' : 'Локальный GTFS';
   $('notice').textContent = (demo ? 'Учебные остановки и рейсы. ' : archive ?
     'Архив mdb-3226, файлы мая 2025 года. Без метро и электричек. Не используйте для планирования реальной поездки. ' :
@@ -517,7 +638,7 @@ async function init() {
   if (network.streets) {
     if (network.source==='bustime') $('source').textContent = 'Москва и область · оценка';
     $('notice').textContent = (network.source==='bustime'
-      ? 'Bustime от '+network.dates[0]+'. Время между остановками расчётное. Перед поездкой сверьте рейсы с перевозчиком. '
+      ? 'Bustime от '+euroDate(network.dates[0])+'. Время между остановками расчётное. Перед поездкой сверьте рейсы с перевозчиком. '
       : archive ? 'Архив 2025 года. ' : 'Локальный GTFS. ')+
       (network.cityOnly ? 'Карта ограничена частью Москвы. Для области запустите --oblast. ' : '')+
       'Для точного входа укажите координаты. Адрес может вести к центру здания. Для поездки одного человека задайте место вручную.';
@@ -526,7 +647,8 @@ async function init() {
     $('changes').value=3;
     $('map').setAttribute('hidden','');
     $('map').nextElementSibling.hidden=true;
-    atlas=await makeMap(network.backdrop);
+    const defaultLayer = demo && network.backdrop ? 'offline' : 'city';
+    atlas=await makeMap(network.backdrop, defaultLayer);
   }
   $('zone').textContent = network.zone;
   for (const s of network.stops) {
@@ -536,9 +658,9 @@ async function init() {
     labels.set(s.label,s);
   }
   for (const id of ['time','backTime']) {
-    $(id).min = network.first+'T00:00';
-    $(id).max = network.last+'T23:59';
-    $(id).value = network.date+(id==='time'?'T10:00':'T18:00');
+    const input = $(id);
+    enhanceDateTime(input);
+    input.value = isoToEuroDateTime(network.date+(id==='time'?'T10:00':'T18:00'));
   }
   const initial = network.streets ? [null,null] : demo ? ['net_0','net_4','net_5'] : archive ? ['net_1002513','net_3153'] : [null,null];
   for (const [k,name] of Object.entries(network.categories || {})) $('category').add(new Option(name,k));

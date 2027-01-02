@@ -37,6 +37,11 @@ try {
   page.on('request',r=>{if(!r.url().startsWith(url+'/')&&!r.url().startsWith('data:')) errors.push('external');});
   await page.goto(url);
   await page.waitForSelector('#inputs:not(:disabled)');
+  assert.match(await page.inputValue('#time'), /^\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}$/);
+  assert.equal(await page.locator('#mapModes [data-layer="offline"]').getAttribute('aria-pressed'), 'true');
+  await page.click('#expandMap');
+  assert.equal(await page.locator('#expandMap').getAttribute('aria-pressed'), 'true');
+  await page.click('#expandMap');
   await page.click('.person > button');
   const start=page.locator('#people label input:visible').first();
   await start.fill('Учебная улица 42');
@@ -44,6 +49,7 @@ try {
   await page.click('#manual summary');
   await page.fill('#places input','40.0300, 10.082');
   await page.check('#return');
+  assert.match(await page.inputValue('#backTime'), /^\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}$/);
   const payload=page.waitForResponse(r=>r.url().endsWith('/search'));
   await page.click('#submit');
   const result=(await (await payload).json()).results[0];
@@ -66,6 +72,7 @@ try {
   assert.equal(pick.opening,'open');
   await page.waitForSelector('#answer:not([hidden])');
   assert.match(await page.innerText('#winner'), /Учебное кафе/);
+  assert.match(await page.innerText('#windowInfo'), /\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}/);
   const overflow=await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth ? [] :
     [...document.querySelectorAll('main,form,fieldset,section,article,button,label,input,select,p,h2,small')]
       .filter(e=>e.getBoundingClientRect().right>innerWidth)
@@ -77,7 +84,7 @@ try {
   assert.match(await start.inputValue(),/^\d+\.\d+, /);
   assert.equal(await page.isVisible('#answer'),false);
   assert.deepEqual(errors,[]);
-  console.log('OK — address, street access, return, local map, no external browser requests');
+  console.log('OK — address, street access, return, map controls, DD.MM.YYYY, no external browser requests');
 } finally {
   await browser?.close();
   if (server && server.exitCode===null) {

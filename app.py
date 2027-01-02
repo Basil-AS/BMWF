@@ -161,13 +161,14 @@ class Handler(BaseHTTPRequestHandler):
         # Never log user addresses, coordinates, or query parameters.
         pass
 
-    def send(self, code, payload, kind="application/json"):
+    def send(self, code, payload, kind="application/json", cache_control="no-store"):
         if not isinstance(payload, bytes):
             payload = json.dumps(payload, ensure_ascii=False).encode()
         self.send_response(code)
-        self.send_header("Content-Type", kind + "; charset=utf-8")
+        content_type = kind if kind.startswith("image/") else kind + "; charset=utf-8"
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(payload)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache_control)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header(
             "Content-Security-Policy",
@@ -238,13 +239,32 @@ class Handler(BaseHTTPRequestHandler):
             })
         if self.path == "/network":
             return self.send(200, self.server.network)
+        if self.server.network.get("streets") and self.path.startswith("/tiles/"):
+            tile_cache = getattr(self.server, "tile_cache", None)
+            parts = self.path.split("?", 1)[0].split("/")
+            if tile_cache and len(parts) == 6 and parts[5].endswith(".png"):
+                style = parts[2]
+                try:
+                    z, x, y = int(parts[3]), int(parts[4]), int(parts[5][:-4])
+                    png = tile_cache.get(style, z, x, y)
+                except ValueError:
+                    return self.send(404, {})
+                if png:
+                    return self.send(
+                        200,
+                        png,
+                        "image/png",
+                        cache_control="public, max-age=604800, stale-while-revalidate=86400",
+                    )
+                return self.send(503, {})
+            return self.send(404, {})
         if self.server.network["streets"] and self.path in ("/leaflet.js", "/leaflet.css", "/LICENSE"):
             kind = {".js": "text/javascript", ".css": "text/css"}.get(Path(self.path).suffix, "text/plain")
             asset_root = getattr(self.server, "cache_dir", ROOT / ".bmwf")
             asset_path = asset_root / self.path[1:]
             if not asset_path.is_file():
                 asset_path = getattr(self.server, "work_dir", ROOT / ".bmwf") / self.path[1:]
-            return self.send(200, asset_path.read_bytes(), kind)
+            return self.send(200, asset_path.read_bytes(), kind, cache_control="public, max-age=86400")
         if self.path in ASSETS:
             name, kind = ASSETS[self.path]
             return self.send(200, (ROOT / "web" / name).read_bytes(), kind)
@@ -258,8 +278,10 @@ class Handler(BaseHTTPRequestHandler):
             or not self.valid_origin()
         ):
             return self.send(403, {})
-        gate = self.server.lookup if self.path != "/search" else self.server.busy
-        if not gate.acquire(False):
+        is_search = self.path == "/search"
+        gate = self.server.busy if is_search else self.server.lookup
+        acquired = gate.acquire(False) if is_search else gate.acquire(timeout=5.0)
+        if not acquired:
             return self.send(429, {"error": "Уже идёт расчёт. Повторите через несколько секунд."})
         try:
             self.connection.settimeout(10)
@@ -358,13 +380,17 @@ def main():
             print(f"BMWF {APP_VERSION} • данные подготовлены в {work}", flush=True)
         return
 
-    with ThreadingHTTPServer((args.bind, args.port), Handler) as server:
+    class Server(ThreadingHTTPServer):
+        daemon_threads = True
+
+    with Server((args.bind, args.port), Handler) as server:
         server.trusted_hosts = parse_csv_set(args.trusted_hosts)
         server.trusted_proxies = parse_csv_set(args.trusted_proxies)
         server.work_dir = work
         server.cache_dir = cache
         binary, feed, source, street, dates, stops, zone, modes, today, first, backdrop, catalogue = prepare_dataset(args, work, cache)
         server.backdrop = backdrop
+        server.tile_cache = streets.TileCache(cache) if street else None
         with router(binary, feed, work, first, street) as address:
             server.motis_address = address
             mp = work / "import-manifest.json"
@@ -377,12 +403,14 @@ def main():
             server.planner = planner
             server.busy = threading.BoundedSemaphore(args.max_searches)
             server.network = dict(
+                version=APP_VERSION,
                 stops=list(stops.values()),
                 zone=zone.key,
                 source=source,
                 categories={k: v[0] for k, v in venues.GROUPS.items()} if catalogue else {},
                 streets=bool(street),
                 backdrop=bool(server.backdrop),
+                tiles=["city", "soft"] if street else [],
                 dates=list(map(str, dates or [])),
                 cityOnly=args.moscow and not args.osm,
                 modes=modes,
